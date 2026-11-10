@@ -61,11 +61,6 @@ type homeData struct {
 	RecentError      string
 }
 
-type systemHistoryPageData struct {
-	NavActive string
-	Entries   []historyEntry
-}
-
 func NewDraftHandler(svc service.WorkService) (*DraftHandler, error) {
 	if svc == nil {
 		return nil, errors.New("service is required")
@@ -312,7 +307,11 @@ func (h *DraftHandler) HandleSystemHistory(w http.ResponseWriter, r *http.Reques
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := h.historyTemplate.ExecuteTemplate(w, "layout", systemHistoryPageData{
+	// historyPageData, not a system-only struct: the template evaluates .WorkID,
+	// and a struct without that field fails during execution — after the status
+	// line is already written, which turned every visit into a truncated 200
+	// instead of an error.
+	if err := h.historyTemplate.ExecuteTemplate(w, "layout", historyPageData{
 		NavActive: "history",
 		Entries:   entries,
 	}); err != nil {
