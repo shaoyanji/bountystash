@@ -386,6 +386,27 @@ Acceptance:
 - no search, pagination framework, auth, or dashboard framework was introduced.
 - existing per-work history and all existing routes remain intact.
 
+### Phase 11 — surface wiring (0.2.0)
+
+Goal: every implemented surface is reachable, and the documented contract is executable.
+
+Status: complete.
+
+Delivered:
+
+- `GET /examples` renders the seeded example index; the nav's Examples link points at it instead of at one slug.
+- `GET /search` renders results for browsers and readable output for non-browser clients; `GET /api/search` is the JSON contract the search page links to.
+- the layout carries a `GET` search form, so search needs no client-side JavaScript.
+- `go vet` is a CI gate and CI runs on `master` (its real default branch) as well as `main`. Complexity is reported, not gated: 13 functions already exceed the threshold of 8, worst being the TUI's `Update` at 40.
+- four defects this pass found on a real database, all fixed: migration `0003_search.sql` called a non-existent `array_to_string(text, text)` (so `search_vector` was never created and `/search` returned 500); `RecentEvents` scanned the nullable `work_item_id` into a `string` (so `/history` returned 500); `NormalizedPacket` marshalled as PascalCase, so the generated search vector was built from keys no query reads (search matched nothing); and `/history` handed `history.tmpl` a struct without `.WorkID`, which failed mid-render and produced a truncated 200.
+- consequence of the packet tags: canonical JSON is now snake_case, so `exact_hash` changes for newly written versions. Stored hashes are never recomputed, and the immutability triggers are untouched.
+- `Taskfile.yml` defines the task surface README documents, so a documented command is not a broken one.
+
+Deliberately not delivered:
+
+- `POST /work/{id}/versions` stays unwired. The handler is complete and tested, but `internal/auth.VerifyToken` decodes a JWT without verifying its signature, so exposing the route would accept forged tokens. Next phase: verify signatures against Supabase JWKS, then wire the route behind `RequireAuth`.
+- `/review` remains unauthenticated for the same reason. Private security items are separated in the queue, but the queue itself is public today; that is the open item in Phase 8.
+
 ---
 
 ## Parallel workstreams

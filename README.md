@@ -80,7 +80,9 @@ Use the terminal client over HTTP for keyboard-first operation:
 - `POST /draft` — normalize + validate + persist + redirect
 - `GET /work/{id}` — persisted work detail
 - `GET /work/{id}/history` — curated per-work history timeline
+- `GET /examples` — index of seeded example packets
 - `GET /examples/{slug}` — seeded example pages
+- `GET /search?q=...` — full-text search across current work versions
 - `GET /review` — minimal reviewer queue
 - `GET /history` — system-wide recent activity ledger
 - `GET /healthz` — health probe
@@ -91,6 +93,7 @@ Use the terminal client over HTTP for keyboard-first operation:
 - `GET /api/healthz`
 - `GET /api/examples`
 - `GET /api/examples/{slug}`
+- `GET /api/search?q=...`
 - `GET /api/review`
 - `GET /api/work`
 - `GET /api/work/{id}`
@@ -135,7 +138,7 @@ Examples are currently exposed through seeded example routes such as:
 - `/examples/webhook-rfq`
 - `/examples/pipeline-rfp`
 
-There is not yet a standalone `/examples` index route. For now, the product uses seeded example entry points directly and keeps the diff surface narrow.
+`/examples` lists the seeded packets, and each card links through to its `/examples/{slug}` page. `curl -H 'User-Agent: curl/8' /examples` returns the same list as readable markdown.
 
 ## Run web
 
@@ -319,7 +322,7 @@ When Go dependencies or Nix inputs change, update `vendorHash` in `flake.nix`:
 4. Replace `fakeHash` with the real hash
 5. Run `task check:nix` to verify
 
-Or use: `task hash:update:default` / `task hash:update:tui`
+`task hash:update:default` / `task hash:update:tui` print the hash nix reports and the line to paste, without editing `flake.nix` — both packages share one dependency set today, so a blind rewrite would hit the wrong package the day they diverge.
 
 ## Release Artifacts
 

@@ -408,6 +408,49 @@ Additionally merged (out-of-scope but useful):
 - Webhook notifications (`internal/events/webhook.go`)
 - Examples index page (`/examples`)
 
+### Surface wiring pass (2026-11-10)
+
+The merged code above existed but was not reachable: three handlers were written,
+built, and tested without a route. This pass made the implemented surface real
+and left the rest explicitly blocked rather than half-wired.
+
+- Wired `GET /examples` (index), `GET /search` and `GET /api/search`. The index
+  owns the nav's Examples link; the search form in the layout is a plain `GET`
+  form, so search works with JavaScript disabled.
+- `/search` follows the human-route contract (HTML for browsers, readable
+  markdown/JSON for non-browser clients); `/api/search` stays JSON whatever the
+  `Accept` header says.
+- `POST /work/{id}/versions` stays **unwired on purpose**. Its handler requires an
+  authenticated user, and `internal/auth.VerifyToken` decodes the JWT payload
+  without verifying the signature — wiring it would let a forged token create
+  versions. The gate is JWKS signature verification, then the route.
+- CI now triggers on `master` (the default branch) as well as `main`, and runs
+  `go vet` before the Nix builds. Cyclomatic complexity is reported, not gated:
+  13 functions are already over the repo's threshold of 8 (the TUI's `Update` is
+  40), so the gate needs that loop split first.
+- `db/migrations/0003_search.sql` never applied — it called
+  `array_to_string(text, text)`, which does not exist, so `search_vector` was
+  never created and every `/search` returned 500. Fixed in place with
+  `translate(...)`, which is immutable and legal in a generated column.
+- `service.RecentEvents` scanned the nullable `work_item_id` into a `string`, so
+  `/history` and `/api/events/recent` were 500 on any real database. Event rows
+  now scan through `scanEvent` with `sql.NullString`.
+- `packets.NormalizedPacket` had no JSON tags, so a stored packet read
+  `{"Title":...}` while every SQL projection asked for `packet->>'title'`. The
+  generated `search_vector` was therefore always empty and `/search` matched
+  nothing. The struct now carries the snake_case tags the schema already assumed.
+  **This changes canonical JSON, and therefore `exact_hash`, for new rows.**
+  Rows written earlier keep the hashes they were given; nothing rewrites them.
+- `GET /history` passed a struct without `.WorkID` to `history.tmpl`, which
+  evaluates that field. The template failed during execution — after the status
+  line — so the page returned 200 with a truncated body. Both history routes now
+  share `historyPageData`, and the verification gate fails on a body that does
+  not close with `</html>`.
+- `Taskfile.yml` now defines the tasks README documents: `check:go`,
+  `check:nix`, `check:all`, `build:web`, `build:tui`, `build:all`,
+  `version:show`, `version:sync`, `dev:shell`, `hash:update:default`,
+  `hash:update:tui`.
+
 ---
 
 ## Summary

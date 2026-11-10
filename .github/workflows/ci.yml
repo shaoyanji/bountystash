@@ -1,9 +1,12 @@
 name: CI
 
+# The default branch is `master`; `main` is listed so a rename does not silently
+# stop CI from running on push.
 on:
   pull_request:
   push:
     branches:
+      - master
       - main
 
 jobs:
@@ -18,11 +21,25 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Go vet
+        run: go vet ./...
+
       - name: Go test
         run: go test ./...
 
       - name: Go build
         run: go build ./...
+
+      - name: Install gocyclo
+        run: go install github.com/fzipp/gocyclo/cmd/gocyclo@latest
+
+      # Report only for now. The baseline already has 13 functions over the
+      # repo's target of 8 (the TUI's Update is 40), so a failing gate here would
+      # fail every pull request on day one. It becomes a gate once the TUI update
+      # loop is split; `task cyclo` is the same report locally.
+      - name: Cyclomatic complexity (report)
+        if: always()
+        run: "$(go env GOPATH)/bin/gocyclo" -over 8 .
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@v18

@@ -11,6 +11,129 @@ tasks:
       - task: build
       - task: cyclo
 
+  # --- Go through the flake -------------------------------------------------
+  # The flake owns the Go toolchain, so every check runs inside `nix develop`.
+  # GOTOOLCHAIN=local stops a newer go.mod from silently downloading a second
+  # toolchain, and GOROOT is unset because nix already points it at the flake's.
+
+  check:go:
+    desc: "[gate] vet, build and test through the Nix dev shell"
+    cmds:
+      - nix develop --command bash -c 'unset GOROOT; GOTOOLCHAIN=local go vet ./... && GOTOOLCHAIN=local go build ./... && GOTOOLCHAIN=local go test -count=1 ./...'
+
+  check:nix:
+    desc: "[gate] build both Nix packages and check the flake"
+    cmds:
+      - nix build .#default -L
+      - nix build .#tui -L
+      - nix flake check
+
+  check:all:
+    desc: "[gate] every check this repo has: Go, then Nix"
+    cmds:
+      - task: check:go
+      - task: check:nix
+
+  # --- Binaries -------------------------------------------------------------
+
+  # Version metadata is computed in the shell, not in a `vars:` entry: task runs
+  # `$(...)` only for a `sh:` var, so a plain var would bake the literal text
+  # "$(cat VERSION)" into the binary instead of the version.
+  build:web:
+    desc: Build the web server with version metadata into ./bin/web
+    cmds:
+      - |
+        set -eu
+        version=$(cat VERSION)
+        commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+        built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        nix develop --command bash -c "unset GOROOT; GOTOOLCHAIN=local go build -ldflags '-X github.com/shaoyanji/bountystash/internal/version.Version=$version -X github.com/shaoyanji/bountystash/internal/version.Commit=$commit -X github.com/shaoyanji/bountystash/internal/version.Date=$built_at' -o ./bin/web ./cmd/web"
+        echo "built ./bin/web $version ($commit)"
+
+  build:tui:
+    desc: Build the TUI with version metadata into ./bin/bountystash-tui
+    cmds:
+      - |
+        set -eu
+        version=$(cat VERSION)
+        commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+        built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        nix develop --command bash -c "unset GOROOT; GOTOOLCHAIN=local go build -ldflags '-X github.com/shaoyanji/bountystash/internal/version.Version=$version -X github.com/shaoyanji/bountystash/internal/version.Commit=$commit -X github.com/shaoyanji/bountystash/internal/version.Date=$built_at' -o ./bin/bountystash-tui ./cmd/bountystash-tui"
+        echo "built ./bin/bountystash-tui $version ($commit)"
+
+  build:all:
+    desc: Build both binaries with version metadata
+    cmds:
+      - task: build:web
+      - task: build:tui
+
+  # --- Version --------------------------------------------------------------
+
+  version:show:
+    desc: Show the version sources and anything that drifts from VERSION
+    cmds:
+      - |
+        version=$(cat VERSION)
+        echo "VERSION file:      $version"
+        if grep -q 'readFile ./VERSION' flake.nix; then
+          echo "flake.nix:         reads ./VERSION (no copy to sync)"
+        else
+          echo "flake.nix:         PROBLEM - no longer reads ./VERSION; run 'task version:sync'"
+          exit 1
+        fi
+        echo "git describe:      $(git describe --tags --always --dirty 2>/dev/null || echo 'no tags')"
+        case "$version" in
+          [0-9]*.[0-9]*.[0-9]*) ;;
+          *) echo "VERSION is not semver-shaped: $version"; exit 1 ;;
+        esac
+
+  version:sync:
+    desc: "Verify flake.nix still takes its version from VERSION (the only copy)"
+    cmds:
+      - |
+        # VERSION is the single source of truth: flake.nix reads it at evaluation
+        # time instead of carrying a second copy, so "sync" only has to prove
+        # nobody reintroduced a literal.
+        if grep -q 'readFile ./VERSION' flake.nix; then
+          echo "version: flake.nix reads ./VERSION ($(cat VERSION)); nothing to sync"
+          exit 0
+        fi
+        echo "version: flake.nix no longer reads ./VERSION" >&2
+        echo "restore: version = nixpkgs.lib.trim (builtins.readFile ./VERSION);" >&2
+        exit 1
+
+  # --- Vendor hash ----------------------------------------------------------
+  # nix reports the expected hash when vendorHash is wrong. These print it and
+  # the exact replacement rather than editing flake.nix: both packages share one
+  # dependency set, so a blind sed would rewrite the wrong package's hash the
+  # day they diverge.
+
+  hash:update:default:
+    desc: Show the vendorHash nix reports for .#default (does not edit flake.nix)
+    cmds:
+      - |
+        out=$(nix build .#default --no-link 2>&1 || true)
+        printf '%s\n' "$out" | grep -q 'got:' || { printf '%s\n' "$out" | tail -20; echo "build did not report a hash mismatch"; exit 1; }
+        hash=$(printf '%s\n' "$out" | sed -n 's/.*got: *\(sha256-[A-Za-z0-9+/=]*\).*/\1/p' | head -1)
+        echo "packages.default vendorHash = \"$hash\";"
+
+  hash:update:tui:
+    desc: Show the vendorHash nix reports for .#tui (does not edit flake.nix)
+    cmds:
+      - |
+        out=$(nix build .#tui --no-link 2>&1 || true)
+        printf '%s\n' "$out" | grep -q 'got:' || { printf '%s\n' "$out" | tail -20; echo "build did not report a hash mismatch"; exit 1; }
+        hash=$(printf '%s\n' "$out" | sed -n 's/.*got: *\(sha256-[A-Za-z0-9+/=]*\).*/\1/p' | head -1)
+        echo "packages.tui vendorHash = \"$hash\";"
+
+  dev:shell:
+    desc: Enter the flake's dev shell
+    interactive: true
+    cmds:
+      - nix develop
+
+  # --- Direct Go ------------------------------------------------------------
+
   test:
     desc: Run all tests with coverage
     cmds:
@@ -26,7 +149,10 @@ tasks:
     cmds:
       - go test -count=1 -coverprofile=coverage.out ./...
       - go tool cover -html=coverage.out -o coverage.html
-      - echo "Coverage report: coverage.html"
+      # Quoted: an unquoted `echo "Coverage report: ..."` is a plain YAML scalar
+      # containing ": ", which go-task parses as a mapping key and rejects the
+      # whole file with "invalid keys in command".
+      - 'echo "Coverage report: coverage.html"'
 
   build:
     desc: Build all packages
