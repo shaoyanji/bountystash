@@ -129,6 +129,22 @@ textarea:focus-visible {
   border-bottom-color: var(--accent);
 }
 
+/* A plain GET form: search has to work with JavaScript disabled. */
+.nav-search input {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.875rem;
+  padding: 0.35rem 0.5rem;
+  width: 9rem;
+}
+
+.nav-search input::placeholder {
+  color: var(--text-secondary);
+}
+
 .panel {
   background: var(--bg-tertiary);
   border: 1px solid var(--border);

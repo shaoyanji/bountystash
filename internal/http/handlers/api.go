@@ -214,6 +214,55 @@ func (h *APIHandler) HandleDraftCreate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, result)
 }
 
+// HandleSearch is the JSON search surface. It stays JSON regardless of the
+// request's Accept header or User-Agent, which is what makes /api/* a stable
+// contract for the TUI and other tooling.
+func (h *APIHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	if query == "" {
+		writeJSON(w, http.StatusBadRequest, apiError{Error: "missing query parameter 'q'"})
+		return
+	}
+
+	limit := defaultListLimit
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid limit"})
+			return
+		}
+		if parsed <= 0 || parsed > maxListLimit {
+			parsed = defaultListLimit
+		}
+		limit = parsed
+	}
+
+	summaries, err := h.svc.SearchWork(r.Context(), query, limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, apiError{Error: "search failed"})
+		return
+	}
+
+	items := make([]WorkListRow, 0, len(summaries))
+	for _, summary := range summaries {
+		items = append(items, WorkListRow{
+			ID:         summary.ID,
+			Title:      summary.Title,
+			Kind:       summary.Kind,
+			Visibility: summary.Visibility,
+			Status:     summary.Status,
+			CreatedAt:  summary.CreatedAt,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"query": query,
+		"limit": limit,
+		"items": items,
+		"count": len(items),
+	})
+}
+
 func (h *APIHandler) HandleRecentEvents(w http.ResponseWriter, r *http.Request) {
 	limit := defaultListLimit
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
