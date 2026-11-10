@@ -300,7 +300,7 @@ func TestAPIWorkShow(t *testing.T) {
 	svc := stubService{
 		get: func(ctx context.Context, id string) (service.WorkDetail, error) {
 			return service.WorkDetail{
-				ID:    id,
+				ID:     id,
 				Packet: packets.NormalizedPacket{Title: "Test Work"},
 			}, nil
 		},

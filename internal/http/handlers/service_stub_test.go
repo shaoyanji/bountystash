@@ -9,14 +9,14 @@ import (
 )
 
 type stubService struct {
-	create           func(context.Context, packets.DraftInput) (service.WorkDetail, packets.ValidationErrors, error)
-	get              func(context.Context, string) (service.WorkDetail, error)
-	list             func(context.Context, int) ([]service.WorkSummary, error)
-	review           func(context.Context) (service.ReviewQueueData, error)
-	history          func(context.Context, string) ([]service.Event, error)
-	recentEvents     func(context.Context, int) ([]service.Event, error)
+	create            func(context.Context, packets.DraftInput) (service.WorkDetail, packets.ValidationErrors, error)
+	get               func(context.Context, string) (service.WorkDetail, error)
+	list              func(context.Context, int) ([]service.WorkSummary, error)
+	review            func(context.Context) (service.ReviewQueueData, error)
+	history           func(context.Context, string) ([]service.Event, error)
+	recentEvents      func(context.Context, int) ([]service.Event, error)
 	createWorkVersion func(context.Context, string, packets.DraftInput) (service.WorkDetail, packets.ValidationErrors, error)
-	searchWork       func(context.Context, string, int) ([]service.WorkSummary, error)
+	searchWork        func(context.Context, string, int) ([]service.WorkSummary, error)
 }
 
 func (s stubService) CreateWork(ctx context.Context, input packets.DraftInput) (service.WorkDetail, packets.ValidationErrors, error) {

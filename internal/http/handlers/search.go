@@ -76,10 +76,10 @@ func (h *SearchHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 
 	if det.Representation != represent.RepresentationHTML {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"query":  query,
-			"limit":  limit,
-			"items":  rows,
-			"count":  len(rows),
+			"query": query,
+			"limit": limit,
+			"items": rows,
+			"count": len(rows),
 		})
 		return
 	}

@@ -176,7 +176,7 @@ func TestFromAcceptHeader(t *testing.T) {
 
 func TestFromUserAgent(t *testing.T) {
 	tests := []struct {
-		ua    string
+		ua   string
 		want Representation
 	}{
 		{"curl/8.0.1", RepresentationMarkdown},
