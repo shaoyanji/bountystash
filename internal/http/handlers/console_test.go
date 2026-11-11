@@ -13,15 +13,17 @@ import (
 )
 
 type stubConsoleStore struct {
-	recorded  []service.ContactInput
-	recordErr error
-	markedID  string
-	markedAs  string
-	markErr   error
-	stats     service.ConsoleStats
-	statsErr  error
-	work      []service.WorkSummary
-	workErr   error
+	recorded   []service.ContactInput
+	recordErr  error
+	markedID   string
+	markedAs   string
+	markErr    error
+	stats      service.ConsoleStats
+	statsErr   error
+	work       []service.WorkSummary
+	workErr    error
+	messages   []service.ConsoleMessage
+	messageErr error
 }
 
 func (s *stubConsoleStore) RecordContact(_ context.Context, in service.ContactInput) (string, error) {
@@ -43,6 +45,10 @@ func (s *stubConsoleStore) ConsoleStats(context.Context) (service.ConsoleStats, 
 
 func (s *stubConsoleStore) ListPublicWork(context.Context, int) ([]service.WorkSummary, error) {
 	return s.work, s.workErr
+}
+
+func (s *stubConsoleStore) ListConsoleMessages(context.Context, int) ([]service.ConsoleMessage, error) {
+	return s.messages, s.messageErr
 }
 
 type stubMailer struct {

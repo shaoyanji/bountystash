@@ -140,3 +140,53 @@ func scanWorkSummaries(rows *sql.Rows, limit int) ([]WorkSummary, error) {
 	}
 	return out, nil
 }
+
+// ConsoleMessage is one stored enquiry as the admin page shows it. DeliveryError
+// is nil unless a mail attempt failed.
+type ConsoleMessage struct {
+	CreatedAt     time.Time
+	Name          string
+	Email         string
+	Body          string
+	Lang          string
+	Delivery      string
+	DeliveryError *string
+}
+
+// ListConsoleMessages is the admin read path: newest first, bounded, and
+// read-only. Nothing here writes a delivery state back.
+func (s *Service) ListConsoleMessages(ctx context.Context, limit int) ([]ConsoleMessage, error) {
+	limit = normalizeListLimit(limit)
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT created_at, name, email, body, lang, delivery, delivery_error
+		FROM console_messages
+		ORDER BY created_at DESC, id DESC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ConsoleMessage, 0, limit)
+	for rows.Next() {
+		var (
+			row     ConsoleMessage
+			failure sql.NullString
+		)
+		if err := rows.Scan(&row.CreatedAt, &row.Name, &row.Email, &row.Body, &row.Lang, &row.Delivery, &failure); err != nil {
+			return nil, err
+		}
+		if failure.Valid {
+			reason := failure.String
+			row.DeliveryError = &reason
+		}
+		out = append(out, row)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

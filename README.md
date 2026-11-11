@@ -111,6 +111,7 @@ the database.
 - `GET /api/status` — version, uptime, database state, work-item and message counts
 - `GET /api/work?limit=...` — public work only, newest first, cached for 60 s
 - `POST /api/contact` — the console's contact form: validate, **store**, then mail
+- `GET /admin/messages` — stored enquiries, operator only; not on the public edge (see below)
 
 The contact route stores the message before it attempts delivery, so a mail
 outage is a column (`delivery = 'failed'`) rather than a lost enquiry. Without
@@ -121,6 +122,20 @@ Environment: `DATABASE_URL`, `PORT` (default 8081), `ALLOWED_ORIGINS`
 (comma-separated; defaults to bountystash.com and the Pages preview),
 `RESEND_API_KEY`, `CONTACT_FROM`, `CONTACT_TO`. CORS is an allowlist: an origin
 that is not listed gets no `Access-Control-Allow-Origin` at all.
+
+`CONSOLE_ADMIN_TOKEN` closes `/admin/messages`: HTTP Basic, any username, the
+token as the password, compared in constant time. Unset, the route answers 404
+rather than 401, so a deploy that never set one does not advertise a page it
+would then have to defend. The page is read-only — it lists stored enquiries
+newest first and writes nothing; the body is escaped by `html/template` because
+it is whatever a stranger typed.
+
+The service is public at `https://api.bountystash.com` through a Cloudflare
+Tunnel from clanker: outbound only, so it needs no inbound port on a box with no
+public address, with `api` as a proxied CNAME to the tunnel. The tunnel's
+ingress answers 404 for `/admin` before the request reaches the backend, so the
+operator page stays off the public edge — read it on the box, or through an ssh
+forward to 8081.
 
 ## Representation rules
 

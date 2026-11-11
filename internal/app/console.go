@@ -1,7 +1,9 @@
 package app
 
 import (
+	"crypto/subtle"
 	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -25,6 +27,7 @@ type ConsoleConfig struct {
 	ResendAPIKey   string
 	ContactFrom    string
 	ContactTo      string
+	AdminToken     string
 }
 
 func LoadConsoleConfig() ConsoleConfig {
@@ -55,12 +58,13 @@ func LoadConsoleConfig() ConsoleConfig {
 		ResendAPIKey:   os.Getenv("RESEND_API_KEY"),
 		ContactFrom:    from,
 		ContactTo:      to,
+		AdminToken:     strings.TrimSpace(os.Getenv("CONSOLE_ADMIN_TOKEN")),
 	}
 }
 
-// NewConsoleRouter wires the backend the console calls: three routes and a CORS
-// allowlist. There is no session, no cookie and no write route other than the
-// contact form.
+// NewConsoleRouter wires the backend the console calls: the public routes and a
+// CORS allowlist, plus one operator page behind a token. There is no session, no
+// cookie and no write route other than the contact form.
 func NewConsoleRouter(cfg ConsoleConfig) (http.Handler, error) {
 	db, err := openPostgres(cfg.DatabaseURL)
 	if err != nil {
@@ -70,6 +74,10 @@ func NewConsoleRouter(cfg ConsoleConfig) (http.Handler, error) {
 	// The console only reads; an empty webhook URL makes the dispatcher a no-op.
 	svc := service.NewService(db, events.NewDispatcher("", 16, 1))
 	handler := handlers.NewConsoleHandler(svc, console.NewMailer(cfg.ResendAPIKey, cfg.ContactFrom, cfg.ContactTo))
+
+	if cfg.AdminToken != "" && len(cfg.AdminToken) < minAdminTokenLength {
+		log.Printf("console api: CONSOLE_ADMIN_TOKEN is %d characters; use at least %d", len(cfg.AdminToken), minAdminTokenLength)
+	}
 
 	r := chi.NewRouter()
 	r.Use(corsMiddleware(cfg.AllowedOrigins))
@@ -82,6 +90,7 @@ func NewConsoleRouter(cfg ConsoleConfig) (http.Handler, error) {
 	r.Get("/api/status", handler.HandleStatus)
 	r.Get("/api/work", handler.HandleWorkList)
 	r.Post("/api/contact", handler.HandleContact)
+	r.Get("/admin/messages", adminGuard(cfg.AdminToken, handler.HandleAdminMessages))
 
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -139,6 +148,37 @@ func corsMiddleware(allowed []string) func(http.Handler) http.Handler {
 
 			next.ServeHTTP(w, r)
 		})
+	}
+}
+
+// minAdminTokenLength is the point below which a token is not worth calling a
+// secret: the admin page shows every enquiry and its sender's address.
+const minAdminTokenLength = 24
+
+// adminGuard gates the admin page on HTTP Basic, with the token as the password
+// and any username. With no token configured the route answers 404 instead of
+// 401, so a deploy that never set one does not advertise a page it would have to
+// defend; with one configured, the comparison is constant-time and the realm
+// tells a browser to prompt.
+func adminGuard(token string, next http.HandlerFunc) http.HandlerFunc {
+	if token == "" {
+		return func(w http.ResponseWriter, r *http.Request) {
+			http.NotFound(w, r)
+		}
+	}
+
+	want := []byte(token)
+	challenge := `Basic realm="bountystash console admin", charset="UTF-8"`
+
+	return func(w http.ResponseWriter, r *http.Request) {
+		_, password, ok := r.BasicAuth()
+		if !ok || subtle.ConstantTimeCompare([]byte(password), want) != 1 {
+			w.Header().Set("WWW-Authenticate", challenge)
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
 	}
 }
 

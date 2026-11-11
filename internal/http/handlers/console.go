@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
+	"html/template"
 	"log"
 	"net"
 	"net/http"
@@ -36,6 +38,7 @@ type ConsoleStore interface {
 	MarkContactDelivery(context.Context, string, string, string) error
 	ConsoleStats(context.Context) (service.ConsoleStats, error)
 	ListPublicWork(context.Context, int) ([]service.WorkSummary, error)
+	ListConsoleMessages(context.Context, int) ([]service.ConsoleMessage, error)
 }
 
 // ContactMailer is the delivery path. Left unconfigured, a message is stored and
@@ -226,4 +229,121 @@ func remoteIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// adminMessagesHTML is the operator page for stored enquiries. It is not part of
+// the site: no navigation, no external stylesheet, no control that changes a
+// row. Everything it shows is escaped by html/template, including the body,
+// which is whatever a stranger typed.
+const adminMessagesHTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Console messages</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0; padding: 2rem 1.25rem 3rem; }
+  h1 { font-size: 1rem; letter-spacing: 0.1em; text-transform: uppercase; margin: 0 0 0.35rem; }
+  p.meta { margin: 0 0 1.75rem; opacity: 0.65; }
+  article { border: 1px solid #999; border-radius: 4px; padding: 0.85rem 1rem; margin-bottom: 1rem; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.1rem 1rem; margin: 0 0 0.7rem; }
+  dt { opacity: 0.6; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 0.7rem 0.8rem; background: #f0f0f0; border-radius: 3px; }
+  .failed { color: #b3261e; }
+  .empty { opacity: 0.65; }
+  @media (prefers-color-scheme: dark) { pre { background: #1c1c1c; } }
+</style>
+</head>
+<body>
+<h1>Console messages</h1>
+<p class="meta">{{.Count}} shown · newest first · read-only</p>
+{{if .Rows}}{{range .Rows}}
+<article>
+  <dl>
+    <dt>received</dt><dd>{{.CreatedAt}}</dd>
+    <dt>name</dt><dd>{{.Name}}</dd>
+    <dt>email</dt><dd><a href="mailto:{{.Email}}">{{.Email}}</a></dd>
+    <dt>lang</dt><dd>{{.Lang}}</dd>
+    <dt>delivery</dt><dd{{if .DeliveryError}} class="failed"{{end}}>{{.Delivery}}{{if .DeliveryError}} — {{.DeliveryError}}{{end}}</dd>
+  </dl>
+  <pre>{{.Body}}</pre>
+</article>
+{{end}}{{else}}
+<p class="empty">No messages yet.</p>
+{{end}}
+</body>
+</html>
+`
+
+var adminMessagesTemplate = template.Must(template.New("admin_messages").Parse(adminMessagesHTML))
+
+// AdminMessageRow is one enquiry, formatted for the template.
+type AdminMessageRow struct {
+	CreatedAt     string
+	Name          string
+	Email         string
+	Lang          string
+	Delivery      string
+	DeliveryError string
+	Body          string
+}
+
+// HandleAdminMessages lists stored enquiries newest first. The router wraps it in
+// adminGuard, so an authenticated caller is assumed here; the handler itself
+// performs no write of any kind.
+func (h *ConsoleHandler) HandleAdminMessages(w http.ResponseWriter, r *http.Request) {
+	limit := defaultListLimit
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			http.Error(w, "invalid limit", http.StatusBadRequest)
+			return
+		}
+		limit = parsed
+	}
+
+	messages, err := h.store.ListConsoleMessages(r.Context(), limit)
+	if err != nil {
+		log.Printf("console admin: list messages: %v", err)
+		http.Error(w, "could not read messages", http.StatusInternalServerError)
+		return
+	}
+
+	rows := make([]AdminMessageRow, 0, len(messages))
+	for _, message := range messages {
+		row := AdminMessageRow{
+			CreatedAt: message.CreatedAt.UTC().Format("2006-01-02 15:04 MST"),
+			Name:      message.Name,
+			Email:     message.Email,
+			Lang:      message.Lang,
+			Delivery:  message.Delivery,
+			Body:      message.Body,
+		}
+		if message.DeliveryError != nil {
+			row.DeliveryError = *message.DeliveryError
+		}
+		rows = append(rows, row)
+	}
+
+	// Rendered into a buffer before the status line: a template error after
+	// WriteHeader is a truncated 200 that reads as success.
+	var page bytes.Buffer
+	if err := adminMessagesTemplate.Execute(&page, struct {
+		Count int
+		Rows  []AdminMessageRow
+	}{Count: len(rows), Rows: rows}); err != nil {
+		log.Printf("console admin: render: %v", err)
+		http.Error(w, "could not render messages", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(page.Bytes())
 }
