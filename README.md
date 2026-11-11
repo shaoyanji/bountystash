@@ -1,5 +1,7 @@
 # Bountystash
 
+![bountystash: an intake funnel swallowing loose cubes and emitting sealed hexagonal prisms](banner.png)
+
 Bountystash is a thin server-rendered Go app for turning messy technical asks into structured, reviewable work items.
 
 It keeps browser use simple, exposes readable human-facing routes for curl and agents, and provides a keyboard-first TUI over the same backend seams. The system stores immutable work versions in Postgres, preserves deterministic normalization, and keeps a provenance/event trail legible without turning the product into a dashboard or a graph platform.
