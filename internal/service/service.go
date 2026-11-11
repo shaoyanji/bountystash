@@ -311,28 +311,7 @@ func (s *Service) ListRecentWork(ctx context.Context, limit int) ([]WorkSummary,
 	}
 	defer rows.Close()
 
-	out := make([]WorkSummary, 0, limit)
-	for rows.Next() {
-		var (
-			row       WorkSummary
-			rawPacket []byte
-		)
-		if err := rows.Scan(&row.ID, &row.Kind, &row.Visibility, &row.Status, &row.CreatedAt, &rawPacket); err != nil {
-			return nil, err
-		}
-		var packet packets.NormalizedPacket
-		if err := json.Unmarshal(rawPacket, &packet); err != nil {
-			return nil, err
-		}
-		row.Title = packet.Title
-		out = append(out, row)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	return out, nil
+	return scanWorkSummaries(rows, limit)
 }
 
 func (s *Service) ReviewQueue(ctx context.Context) (ReviewQueueData, error) {
@@ -710,26 +689,5 @@ func (s *Service) SearchWork(ctx context.Context, query string, limit int) ([]Wo
 	}
 	defer rows.Close()
 
-	out := make([]WorkSummary, 0, limit)
-	for rows.Next() {
-		var (
-			row       WorkSummary
-			rawPacket []byte
-		)
-		if err := rows.Scan(&row.ID, &row.Kind, &row.Visibility, &row.Status, &row.CreatedAt, &rawPacket); err != nil {
-			return nil, err
-		}
-		var packet packets.NormalizedPacket
-		if err := json.Unmarshal(rawPacket, &packet); err != nil {
-			return nil, err
-		}
-		row.Title = packet.Title
-		out = append(out, row)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	return out, nil
+	return scanWorkSummaries(rows, limit)
 }
