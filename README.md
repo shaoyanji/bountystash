@@ -1,6 +1,6 @@
 # Bountystash
 
-![bountystash: an intake funnel swallowing loose cubes and emitting sealed hexagonal prisms](banner.png)
+![bountystash: an intake funnel swallowing loose cubes and emitting sealed hexagonal prisms](https://res.cloudinary.com/de1eajx01/image/upload/f_auto,q_auto,w_1200/assets/repos/bountystash)
 
 Bountystash is a thin server-rendered Go app for turning messy technical asks into structured, reviewable work items.
 
