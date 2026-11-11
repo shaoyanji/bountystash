@@ -179,6 +179,35 @@ func TestConsoleContactGermanRedirect(t *testing.T) {
 	}
 }
 
+func TestConsoleContactDefaultsLanguage(t *testing.T) {
+	tests := []struct {
+		name string
+		form func(map[string]string)
+		want string
+	}{
+		{"missing", func(f map[string]string) { delete(f, "lang") }, "en"},
+		{"unknown", func(f map[string]string) { f["lang"] = "fr" }, "en"},
+		{"german", func(f map[string]string) { f["lang"] = "de" }, "de"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			form := validContact()
+			test.form(form)
+			store := &stubConsoleStore{}
+
+			NewConsoleHandler(store, nil).HandleContact(httptest.NewRecorder(), contactForm(form))
+
+			if len(store.recorded) != 1 {
+				t.Fatalf("stored %d messages, want 1", len(store.recorded))
+			}
+			if got := store.recorded[0].Lang; got != test.want {
+				t.Errorf("lang = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestConsoleContactHoneypotStoresNothing(t *testing.T) {
 	form := validContact()
 	form["website"] = "https://spam.example"

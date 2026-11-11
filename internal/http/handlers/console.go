@@ -142,7 +142,7 @@ func (h *ConsoleHandler) HandleContact(w http.ResponseWriter, r *http.Request) {
 	name := oneLine(r.PostFormValue("name"))
 	email := strings.TrimSpace(r.PostFormValue("email"))
 	body := strings.TrimSpace(r.PostFormValue("message"))
-	lang := strings.TrimSpace(r.PostFormValue("lang"))
+	lang := contactLang(r.PostFormValue("lang"))
 
 	switch {
 	case name == "" || len(name) > contactMaxName:
@@ -187,10 +187,20 @@ func (h *ConsoleHandler) HandleContact(w http.ResponseWriter, r *http.Request) {
 
 func redirectContact(w http.ResponseWriter, r *http.Request) {
 	next := contactThanksEN
-	if strings.TrimSpace(r.PostFormValue("lang")) == "de" {
+	if contactLang(r.PostFormValue("lang")) == "de" {
 		next = contactThanksDE
 	}
 	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// contactLang is the locale a row keeps. The two-language form omits the field
+// when the visitor never switched, so a blank has to mean English rather than an
+// empty column.
+func contactLang(value string) string {
+	if strings.TrimSpace(value) == "de" {
+		return "de"
+	}
+	return "en"
 }
 
 func writeContactPage(w http.ResponseWriter, status int, text string) {
