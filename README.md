@@ -101,6 +101,27 @@ Use the terminal client over HTTP for keyboard-first operation:
 - `GET /api/events/recent`
 - `POST /api/draft`
 
+### Console backend routes
+
+`cmd/console-api` is the service bountystash.com calls. It is a separate binary
+from `cmd/web`, so a console deploy can never restart intake, and it shares only
+the database.
+
+- `GET /healthz` — plain-text liveness; touches nothing
+- `GET /api/status` — version, uptime, database state, work-item and message counts
+- `GET /api/work?limit=...` — public work only, newest first, cached for 60 s
+- `POST /api/contact` — the console's contact form: validate, **store**, then mail
+
+The contact route stores the message before it attempts delivery, so a mail
+outage is a column (`delivery = 'failed'`) rather than a lost enquiry. Without
+`RESEND_API_KEY` nothing is mailed and every message is kept with
+`delivery = 'stored'`.
+
+Environment: `DATABASE_URL`, `PORT` (default 8081), `ALLOWED_ORIGINS`
+(comma-separated; defaults to bountystash.com and the Pages preview),
+`RESEND_API_KEY`, `CONTACT_FROM`, `CONTACT_TO`. CORS is an allowlist: an origin
+that is not listed gets no `Access-Control-Allow-Origin` at all.
+
 ## Representation rules
 
 Human-facing routes are readable first.

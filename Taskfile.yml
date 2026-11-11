@@ -61,11 +61,23 @@ tasks:
         nix develop --command bash -c "unset GOROOT; GOTOOLCHAIN=local go build -ldflags '-X github.com/shaoyanji/bountystash/internal/version.Version=$version -X github.com/shaoyanji/bountystash/internal/version.Commit=$commit -X github.com/shaoyanji/bountystash/internal/version.Date=$built_at' -o ./bin/bountystash-tui ./cmd/bountystash-tui"
         echo "built ./bin/bountystash-tui $version ($commit)"
 
+  build:console:
+    desc: Build the console backend into ./bin/console-api
+    cmds:
+      - |
+        set -eu
+        version=$(cat VERSION)
+        commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+        built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        nix develop --command bash -c "unset GOROOT; GOTOOLCHAIN=local go build -ldflags '-X github.com/shaoyanji/bountystash/internal/version.Version=$version -X github.com/shaoyanji/bountystash/internal/version.Commit=$commit -X github.com/shaoyanji/bountystash/internal/version.Date=$built_at' -o ./bin/console-api ./cmd/console-api"
+        echo "built ./bin/console-api $version ($commit)"
+
   build:all:
-    desc: Build both binaries with version metadata
+    desc: Build every binary with version metadata
     cmds:
       - task: build:web
       - task: build:tui
+      - task: build:console
 
   # --- Version --------------------------------------------------------------
 

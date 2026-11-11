@@ -461,3 +461,30 @@ Prefer correctness over novelty.
 Add graph-like behavior through normal tables first.
 Treat provenance as a concrete storage and policy layer.
 Keep the frontend lean and the backend disciplined.
+
+### Console backend (2026-11-11)
+
+bountystash.com had no backend: the only dynamic surface was a Pages Function
+that POSTed to Resend and stored nothing, so a provider outage lost the enquiry
+and answered 502, which invites a duplicate.
+
+- `cmd/console-api` is a second binary, not a mode of `cmd/web`: a console deploy
+  must not be able to restart intake. Routes: `/healthz`, `/api/status`,
+  `/api/work?limit=`, `POST /api/contact`.
+- `db/migrations/0004_console.sql` adds `console_messages`; the row is written
+  before the mail attempt, and delivery outcome is a column (`stored` | `sent` |
+  `failed` + reason). Mail without `RESEND_API_KEY` is a supported state.
+- `internal/console.Mailer` keeps the Resend path the worker used (the domain
+  already signs with its DKIM key) and reports the provider's status text.
+- `/api/work` filters `visibility = 'public'` in SQL — a query parameter cannot
+  widen it. CORS is an allowlist with `Vary: Origin`; `*` is answered as `*`.
+- `service.scanWorkSummaries` now backs `ListRecentWork`, `SearchWork` and
+  `ListPublicWork`, so the packet-unmarshal rule has one home.
+- The console side is `BOUNTYSTASH_API` in `src/contact-worker.js`: proxy the
+  contact form, fall back to the local Resend path on 5xx or unreachable
+  backend, and serve `/api/status` + `/api/work` only when configured. The
+  14 KB page budget is untouched — the worker is not in the TCP window.
+- Applied on clanker: binary at `/data/bin/console-api`, Postgres in the `bs-pg`
+  container on 127.0.0.1:55432, migration 0004 applied, process detached with
+  `setsid` (a plain `pkill -f console-api` inside an ssh one-liner kills the
+  session itself — use `pkill -x`).
