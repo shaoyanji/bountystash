@@ -162,7 +162,7 @@ There is not yet a standalone `/examples` index route. For now, the product uses
 ## Run web
 
 1. Set `DATABASE_URL` to a reachable Postgres database.
-2. Apply `db/migrations/0001_init.sql`.
+2. Apply the SQL files in `db/migrations/` in numeric order through `0006_vulnerability_risk_projection.sql`.
 3. Start the server:
 
 ```bash
