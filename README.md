@@ -116,7 +116,9 @@ DATABASE_URL=postgres://... go run ./cmd/cve-sync --since 168h --limit 200
 
 All three feeds are public. `NVD_API_KEY` is optional and only raises NVD rate limits. The current vulnerability row is a query projection, while deduplicated source payloads remain append-only in `vulnerability_observations`.
 
-The terminal priority score weights exploit probability at 50%, CVSS impact at 35%, and evidence quality at 15%. KEV membership raises the exploitation probability floor to 95%. The detail page calculates a negotiation range from exposed users, expected loss, researcher cost, confidence, fix efficacy, and a Kelly-style risk-budget cap. These are editable scenario assumptions rather than claims supplied by the public feeds.
+The terminal priority score weights evidence-adjusted threat at 55%, CVSS impact at 30%, and evidence quality at 15%. Ranking uses the square root of EPSS so low absolute probabilities remain distinguishable, with an 80% threat floor for KEV and a 90% floor for ransomware-linked records. Bounded chain-candidate and ransomware boosts can raise the rank. The terminal exposes freshness, minimum-priority, minimum-risk-edge, and chain-candidate filters while keeping the original CVSS and EPSS measures visible.
+
+The detail page calculates a negotiation range from exposed users, expected loss, researcher cost, confidence, fix efficacy, and a Kelly-style risk-budget cap. Direct exposure inputs take the place of static vendor or product blast tiers to avoid treating a product name as a proxy for deployed impact. These are editable scenario assumptions rather than claims supplied by the public feeds.
 
 ## Representation rules
 

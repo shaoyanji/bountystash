@@ -47,14 +47,22 @@ func (h *VulnerabilityHandler) HandleIndex(w http.ResponseWriter, r *http.Reques
 	}
 	rows := make([]vulnerabilityRow, 0, len(items))
 	for _, item := range items {
+		if !matchesRiskFilters(item, query) {
+			continue
+		}
 		rows = append(rows, newVulnerabilityRow(item))
 	}
 	data := vulnerabilityIndexData{
-		NavActive: "vulnerabilities",
-		Rows:      rows,
-		Search:    query.Search,
-		KEVOnly:   query.KnownExploitedOnly,
-		MinCVSS:   query.MinimumCVSS,
+		NavActive:       "vulnerabilities",
+		Rows:            rows,
+		Search:          query.Search,
+		KEVOnly:         query.KnownExploitedOnly,
+		MinCVSS:         query.MinimumCVSS,
+		MinPriority:     query.MinimumPriority,
+		MinEdge:         query.MinimumEdge,
+		HasMinEdge:      query.HasMinimumEdge,
+		FreshWithinDays: query.FreshWithinDays,
+		ChainOnly:       query.ChainCandidatesOnly,
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := vulnerabilityIndexTemplate.ExecuteTemplate(w, "layout", data); err != nil {
@@ -112,7 +120,13 @@ func (h *VulnerabilityHandler) HandleAPIList(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusInternalServerError, apiError{Error: "vulnerability query failed"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"vulnerabilities": items, "count": len(items)})
+	filtered := make([]vulnerability.Record, 0, len(items))
+	for _, item := range items {
+		if matchesRiskFilters(item, query) {
+			filtered = append(filtered, item)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"vulnerabilities": filtered, "count": len(filtered)})
 }
 
 func (h *VulnerabilityHandler) HandleAPIShow(w http.ResponseWriter, r *http.Request) {
@@ -152,11 +166,16 @@ func (h *VulnerabilityHandler) HandleAPIValuation(w http.ResponseWriter, r *http
 }
 
 type vulnerabilityIndexData struct {
-	NavActive string
-	Rows      []vulnerabilityRow
-	Search    string
-	KEVOnly   bool
-	MinCVSS   float64
+	NavActive       string
+	Rows            []vulnerabilityRow
+	Search          string
+	KEVOnly         bool
+	MinCVSS         float64
+	MinPriority     float64
+	MinEdge         float64
+	HasMinEdge      bool
+	FreshWithinDays int
+	ChainOnly       bool
 }
 
 type vulnerabilityShowData struct {
@@ -179,6 +198,9 @@ type vulnerabilityRow struct {
 	KnownExploited bool
 	RansomwareUse  bool
 	CWEID          string
+	Cluster        string
+	ChainCandidate bool
+	RiskEdge       string
 }
 
 type valuationMoney struct {
@@ -193,7 +215,8 @@ type valuationMoney struct {
 }
 
 func newVulnerabilityRow(item vulnerability.Record) vulnerabilityRow {
-	priority := vulnerability.Priority(item)
+	profile := vulnerability.Analyze(item)
+	priority := profile.Priority
 	priorityClass := "priority-low"
 	if priority >= 75 {
 		priorityClass = "priority-critical"
@@ -217,15 +240,19 @@ func newVulnerabilityRow(item vulnerability.Record) vulnerabilityRow {
 		KnownExploited: item.KnownExploited,
 		RansomwareUse:  item.RansomwareUse,
 		CWEID:          item.CWEID,
+		Cluster:        profile.WeaknessCluster,
+		ChainCandidate: profile.ChainCandidate,
+		RiskEdge:       fmt.Sprintf("%.2f", profile.Edge),
 	}
 }
 
 func vulnerabilityQuery(r *http.Request) (vulnerability.Query, error) {
 	query := vulnerability.Query{
-		Search:             strings.TrimSpace(r.URL.Query().Get("q")),
-		Vendor:             strings.TrimSpace(r.URL.Query().Get("vendor")),
-		KnownExploitedOnly: r.URL.Query().Get("kev") == "1",
-		Limit:              50,
+		Search:              strings.TrimSpace(r.URL.Query().Get("q")),
+		Vendor:              strings.TrimSpace(r.URL.Query().Get("vendor")),
+		KnownExploitedOnly:  r.URL.Query().Get("kev") == "1",
+		Limit:               50,
+		ChainCandidatesOnly: r.URL.Query().Get("chain") == "1",
 	}
 	if raw := strings.TrimSpace(r.URL.Query().Get("min_cvss")); raw != "" {
 		value, err := strconv.ParseFloat(raw, 64)
@@ -234,7 +261,38 @@ func vulnerabilityQuery(r *http.Request) (vulnerability.Query, error) {
 		}
 		query.MinimumCVSS = value
 	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("min_priority")); raw != "" {
+		value, err := strconv.ParseFloat(raw, 64)
+		if err != nil || value < 0 || value > 100 {
+			return vulnerability.Query{}, fmt.Errorf("min_priority must be between 0 and 100")
+		}
+		query.MinimumPriority = value
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("min_edge")); raw != "" {
+		value, err := strconv.ParseFloat(raw, 64)
+		if err != nil || value < -1 || value > 2 {
+			return vulnerability.Query{}, fmt.Errorf("min_edge must be between -1 and 2")
+		}
+		query.MinimumEdge = value
+		query.HasMinimumEdge = true
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("fresh_days")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 0 || value > 36500 {
+			return vulnerability.Query{}, fmt.Errorf("fresh_days must be between 0 and 36500")
+		}
+		query.FreshWithinDays = value
+	}
+	if query.MinimumPriority > 0 || query.HasMinimumEdge || query.ChainCandidatesOnly {
+		query.Limit = 200
+	}
 	return query, nil
+}
+
+func matchesRiskFilters(item vulnerability.Record, query vulnerability.Query) bool {
+	profile := vulnerability.Analyze(item)
+	meetsEdge := !query.HasMinimumEdge || profile.Edge >= query.MinimumEdge
+	return profile.Priority >= query.MinimumPriority && meetsEdge && (!query.ChainCandidatesOnly || profile.ChainCandidate)
 }
 
 func parseScenario(r *http.Request) (vulnerability.Scenario, error) {

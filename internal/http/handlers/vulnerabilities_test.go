@@ -90,6 +90,28 @@ func TestVulnerabilityAPIValuationReturnsJSON(t *testing.T) {
 	}
 }
 
+func TestVulnerabilityIndexFiltersChainCandidates(t *testing.T) {
+	chain := testVulnerability()
+	chain.Description = "Authentication bypass in the portal."
+	chain.CWEID = "CWE-287"
+	nonChain := testVulnerability()
+	nonChain.CVEID = "CVE-2026-54321"
+	nonChain.Description = "Cross-site scripting in the portal."
+	nonChain.CWEID = "CWE-79"
+	handler := NewVulnerabilityHandler(vulnerabilityReaderStub{items: []vulnerability.Record{chain, nonChain}})
+	req := httptest.NewRequest(http.MethodGet, "/vulnerabilities?chain=1", nil)
+	rec := httptest.NewRecorder()
+
+	handler.HandleIndex(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), chain.CVEID) || strings.Contains(rec.Body.String(), nonChain.CVEID) {
+		t.Fatalf("chain filter rendered unexpected rows: %s", rec.Body.String())
+	}
+}
+
 func testVulnerability() vulnerability.Record {
 	epss := 0.72
 	cvss := 9.8
