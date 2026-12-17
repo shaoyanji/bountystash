@@ -10,6 +10,7 @@ import (
 	"github.com/shaoyanji/bountystash/internal/http/handlers"
 	"github.com/shaoyanji/bountystash/internal/service"
 	"github.com/shaoyanji/bountystash/internal/static"
+	"github.com/shaoyanji/bountystash/internal/vulnerability"
 )
 
 // NewRouter wires the thin 0.1 HTTP surface.
@@ -34,6 +35,7 @@ func NewRouter(cfg Config) (http.Handler, error) {
 		return nil, fmt.Errorf("initialize review handler: %w", err)
 	}
 	apiHandler := handlers.NewAPIHandler(svc)
+	vulnerabilityHandler := handlers.NewVulnerabilityHandler(vulnerability.NewStore(db))
 
 	r := chi.NewRouter()
 
@@ -50,6 +52,8 @@ func NewRouter(cfg Config) (http.Handler, error) {
 	r.Get("/work/{id}/history", draftHandler.HandleWorkHistory)
 	r.Get("/examples/{slug}", handlers.HandleExampleShow)
 	r.Get("/review", reviewHandler.HandleQueue)
+	r.Get("/vulnerabilities", vulnerabilityHandler.HandleIndex)
+	r.Get("/vulnerabilities/{id}", vulnerabilityHandler.HandleShow)
 
 	r.Get("/static/*", func(w http.ResponseWriter, r *http.Request) {
 		fs := http.FS(static.FS)
@@ -65,6 +69,9 @@ func NewRouter(cfg Config) (http.Handler, error) {
 		api.Get("/work/{id}", apiHandler.HandleWorkShow)
 		api.Get("/work/{id}/history", apiHandler.HandleWorkHistory)
 		api.Get("/events/recent", apiHandler.HandleRecentEvents)
+		api.Get("/vulnerabilities", vulnerabilityHandler.HandleAPIList)
+		api.Get("/vulnerabilities/{id}", vulnerabilityHandler.HandleAPIShow)
+		api.Get("/vulnerabilities/{id}/valuation", vulnerabilityHandler.HandleAPIValuation)
 		api.Post("/draft", apiHandler.HandleDraftCreate)
 	})
 

@@ -31,6 +31,7 @@ Bountystash is:
 - deterministic in normalization and hash generation
 - readable from browser, curl/agents, and TUI
 - intentionally thin and legible
+- able to index defensive CVE intelligence from NVD, CISA KEV, and FIRST EPSS
 
 Bountystash is not:
 
@@ -87,6 +88,8 @@ Use the terminal client over HTTP for keyboard-first operation:
 - `GET /history` — system-wide recent activity ledger
 - `GET /healthz` — health probe
 - `GET /.well-known/bountystash-manifest` — discovery surface for curl/agents
+- `GET /vulnerabilities` — ranked defensive CVE terminal
+- `GET /vulnerabilities/{cve_id}` — source signals and an adjustable bounty valuation scenario
 
 ### JSON API routes
 
@@ -99,6 +102,23 @@ Use the terminal client over HTTP for keyboard-first operation:
 - `GET /api/work/{id}/history`
 - `GET /api/events/recent`
 - `POST /api/draft`
+- `GET /api/vulnerabilities`
+- `GET /api/vulnerabilities/{cve_id}`
+- `GET /api/vulnerabilities/{cve_id}/valuation`
+
+## CVE intelligence sync
+
+Apply the migrations in numeric order through `0005_repair_work_search_vector.sql`, then ingest recently modified NVD records enriched with CISA KEV and FIRST EPSS data:
+
+```bash
+DATABASE_URL=postgres://... go run ./cmd/cve-sync --since 168h --limit 200
+```
+
+All three feeds are public. `NVD_API_KEY` is optional and only raises NVD rate limits. The current vulnerability row is a query projection, while deduplicated source payloads remain append-only in `vulnerability_observations`.
+
+The terminal priority score weights evidence-adjusted threat at 55%, CVSS impact at 30%, and evidence quality at 15%. Ranking uses the square root of EPSS so low absolute probabilities remain distinguishable, with an 80% threat floor for KEV and a 90% floor for ransomware-linked records. Bounded chain-candidate and ransomware boosts can raise the rank. The terminal exposes freshness, minimum-priority, minimum-risk-edge, and chain-candidate filters while keeping the original CVSS and EPSS measures visible.
+
+The detail page calculates a negotiation range from exposed users, expected loss, researcher cost, confidence, fix efficacy, and a Kelly-style risk-budget cap. Direct exposure inputs take the place of static vendor or product blast tiers to avoid treating a product name as a proxy for deployed impact. These are editable scenario assumptions rather than claims supplied by the public feeds.
 
 ## Representation rules
 
@@ -142,7 +162,7 @@ There is not yet a standalone `/examples` index route. For now, the product uses
 ## Run web
 
 1. Set `DATABASE_URL` to a reachable Postgres database.
-2. Apply `db/migrations/0001_init.sql`.
+2. Apply the SQL files in `db/migrations/` in numeric order through `0006_vulnerability_risk_projection.sql`.
 3. Start the server:
 
 ```bash

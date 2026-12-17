@@ -1,0 +1,67 @@
+{{define "title"}}{{.Record.CVEID}} · CVE Terminal{{end}}
+{{define "content"}}
+<a class="back-link" href="/vulnerabilities">← CVE terminal</a>
+<section class="terminal-detail-head">
+  <div>
+    <span class="kicker">{{.Row.VendorProduct}}</span>
+    <h1>{{.Record.CVEID}}</h1>
+    <p>{{.Record.Description}}</p>
+  </div>
+  <span class="priority priority-large {{.Row.PriorityClass}}">{{.Row.Priority}}</span>
+</section>
+
+<section class="signal-board">
+  <div><span>CVSS</span><strong>{{.Row.CVSS}}</strong><small>{{.Record.CVSSVector}}</small></div>
+  <div><span>EPSS 30-day</span><strong>{{.Row.EPSS}}</strong><small>FIRST probability</small></div>
+  <div><span>Known exploited</span><strong>{{if .Record.KnownExploited}}YES{{else}}NO{{end}}</strong><small>CISA KEV</small></div>
+  <div><span>Weakness</span><strong>{{if .Record.CWEID}}{{.Record.CWEID}}{{else}}—{{end}}</strong><small>NVD classification</small></div>
+</section>
+
+<section class="valuation-layout">
+  <form class="scenario-form" method="get">
+    <div class="section-title"><span>01</span><h2>Exposure scenario</h2></div>
+    <p class="form-intro">State the assumptions both sides are pricing. Fractions use 0 to 1.</p>
+    <div class="scenario-grid">
+      <label>Affected users<input name="users" type="number" min="0" value="{{.Scenario.AffectedUsers}}"></label>
+      <label>Loss per affected user ($)<input name="loss_per_user" type="number" min="0" step="1" value="{{.Scenario.LossPerUser}}"></label>
+      <label>Exposed fraction<input name="exposure" type="number" min="0" max="1" step="0.01" value="{{.Scenario.ExposureFraction}}"></label>
+      <label>Chain reachability<input name="chain" type="number" min="0" max="1" step="0.01" value="{{.Scenario.ExploitChainProbability}}"></label>
+      <label>Control reduction<input name="controls" type="number" min="0" max="1" step="0.01" value="{{.Scenario.ControlReduction}}"></label>
+      <label>Estimate confidence<input name="confidence" type="number" min="0" max="1" step="0.01" value="{{.Scenario.Confidence}}"></label>
+      <label>Research hours<input name="research_hours" type="number" min="0" step="1" value="{{.Scenario.ResearchHours}}"></label>
+      <label>Research hourly rate ($)<input name="hourly_rate" type="number" min="0" step="1" value="{{.Scenario.HourlyRate}}"></label>
+      <label>Fix success probability<input name="fix_success" type="number" min="0" max="1" step="0.01" value="{{.Scenario.FixSuccessProbability}}"></label>
+      <label>Security risk budget ($)<input name="security_budget" type="number" min="0" step="100" value="{{.Scenario.SecurityBudget}}"></label>
+    </div>
+    <button class="btn btn-primary" type="submit">Reprice bounty</button>
+  </form>
+
+  <div class="valuation-panel">
+    <div class="section-title"><span>02</span><h2>Negotiation range</h2></div>
+    <div class="bounty-range">
+      <div><span>low</span><strong>{{.Money.SuggestedLow}}</strong></div>
+      <div class="bounty-mid"><span>clearing point</span><strong>{{.Money.SuggestedMidpoint}}</strong></div>
+      <div><span>high</span><strong>{{.Money.SuggestedHigh}}</strong></div>
+    </div>
+    {{if gt .Valuation.NegotiationGap 0.0}}
+      <p class="gap-warning">The current assumptions leave a {{.Money.NegotiationGap}} negotiation gap. Reduce scope, increase budget, or improve evidence.</p>
+    {{end}}
+    <dl class="valuation-ledger">
+      <div><dt>Expected loss</dt><dd>{{.Money.ExpectedLoss}}</dd></div>
+      <div><dt>Research cost</dt><dd>{{.Money.ResearchCost}}</dd></div>
+      <div><dt>Researcher floor</dt><dd>{{.Money.ResearcherFloor}}</dd></div>
+      <div><dt>Poster ceiling</dt><dd>{{.Money.PosterCeiling}}</dd></div>
+      <div><dt>Kelly budget fraction</dt><dd>{{.Valuation.KellyFraction}}</dd></div>
+    </dl>
+    <p class="formula">Expected loss = exploit probability × CVSS impact × exposed users × loss/user × residual controls × confidence.</p>
+    <p class="formula">The researcher floor covers labor, uncertainty, and 0.1% of expected loss. The poster ceiling allocates labor plus up to 1% of avoidable loss. Kelly sizing caps concentration at 25% of the stated risk budget.</p>
+  </div>
+</section>
+
+{{if .Record.References}}
+<section class="reference-list">
+  <div class="section-title"><span>03</span><h2>Source references</h2></div>
+  <ul>{{range .Record.References}}<li><a href="{{.}}" rel="noreferrer">{{.}}</a></li>{{end}}</ul>
+</section>
+{{end}}
+{{end}}

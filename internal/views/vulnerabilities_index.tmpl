@@ -1,0 +1,56 @@
+{{define "title"}}CVE Terminal · Bountystash{{end}}
+{{define "content"}}
+<section class="terminal-hero">
+  <div>
+    <span class="kicker">defensive intelligence</span>
+    <h1>CVE terminal</h1>
+    <p>Public NVD, CISA KEV, and FIRST EPSS signals, ranked without hiding the assumptions.</p>
+  </div>
+  <div class="terminal-status"><span></span> feed state: indexed</div>
+</section>
+
+<form class="terminal-filter" method="get" action="/vulnerabilities">
+  <label>Search<input type="search" name="q" value="{{.Search}}" placeholder="CVE, product, or description"></label>
+  <label>Minimum CVSS<input type="number" name="min_cvss" min="0" max="10" step="0.1" value="{{.MinCVSS}}"></label>
+  <label>Minimum priority<input type="number" name="min_priority" min="0" max="100" step="1" value="{{.MinPriority}}"></label>
+  <label>Minimum risk edge<input type="number" name="min_edge" min="-1" max="2" step="0.01" value="{{if .HasMinEdge}}{{.MinEdge}}{{end}}" placeholder="any edge"></label>
+  <label>Fresh within days<input type="number" name="fresh_days" min="0" max="36500" step="1" value="{{.FreshWithinDays}}" placeholder="any age"></label>
+  <label class="check"><input type="checkbox" name="kev" value="1"{{if .KEVOnly}} checked{{end}}> CISA KEV only</label>
+  <label class="check"><input type="checkbox" name="chain" value="1"{{if .ChainOnly}} checked{{end}}> Chain candidates only</label>
+  <button class="btn btn-primary" type="submit">Run query</button>
+</form>
+
+<div class="terminal-grid terminal-grid-head" aria-hidden="true">
+  <span>priority</span><span>identifier / product</span><span>signals</span><span>summary</span>
+</div>
+{{if .Rows}}
+  <div class="terminal-results">
+  {{range .Rows}}
+    <article class="terminal-grid terminal-row">
+      <div><span class="priority {{.PriorityClass}}">{{.Priority}}</span></div>
+      <div>
+        <h2><a href="/vulnerabilities/{{.CVEID}}">{{.CVEID}}</a></h2>
+        <p class="terminal-product">{{.VendorProduct}}{{if .CWEID}} · {{.CWEID}}{{end}}</p>
+      </div>
+      <div class="signal-stack">
+        <span>CVSS <strong>{{.CVSS}}</strong></span>
+        <span>EPSS <strong>{{.EPSS}}</strong></span>
+        <span>edge <strong>{{.RiskEdge}}</strong></span>
+        {{if ne .Cluster "other"}}<span>{{.Cluster}}</span>{{end}}
+        {{if .ChainCandidate}}<span class="signal-live">chain candidate</span>{{end}}
+        {{if .KnownExploited}}<span class="signal-live">known exploited</span>{{end}}
+        {{if .RansomwareUse}}<span class="signal-ransomware">ransomware</span>{{end}}
+      </div>
+      <p>{{.Description}}</p>
+    </article>
+  {{end}}
+  </div>
+{{else}}
+  <section class="panel empty-state"><h2>No indexed vulnerabilities match.</h2><p>Run <code>go run ./cmd/cve-sync</code> after applying migration 0004, or broaden the query.</p></section>
+{{end}}
+
+<section class="terminal-method">
+  <strong>Priority score</strong>
+  <span>55% evidence-adjusted threat + 30% CVSS impact + 15% evidence quality, with bounded chain and ransomware boosts. KEV sets an 80% threat floor for ranking.</span>
+</section>
+{{end}}
