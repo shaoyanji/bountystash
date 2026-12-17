@@ -108,7 +108,7 @@ Use the terminal client over HTTP for keyboard-first operation:
 
 ## CVE intelligence sync
 
-Apply `db/migrations/0004_vulnerability_intelligence.sql`, then ingest recently modified NVD records enriched with CISA KEV and FIRST EPSS data:
+Apply the migrations in numeric order through `0005_repair_work_search_vector.sql`, then ingest recently modified NVD records enriched with CISA KEV and FIRST EPSS data:
 
 ```bash
 DATABASE_URL=postgres://... go run ./cmd/cve-sync --since 168h --limit 200

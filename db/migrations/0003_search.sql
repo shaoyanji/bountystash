@@ -6,10 +6,10 @@ ALTER TABLE work_versions
 ADD COLUMN IF NOT EXISTS search_vector tsvector 
 GENERATED ALWAYS AS (
     to_tsvector('english', 
-        COALESCE(packet->>'title', '') || ' ' ||
-        array_to_string(COALESCE(packet->'scope', '[]')::jsonb#>>'{}', ' ') || ' ' ||
-        array_to_string(COALESCE(packet->'deliverables', '[]')::jsonb#>>'{}', ' ') || ' ' ||
-        array_to_string(COALESCE(packet->'acceptance_criteria', '[]')::jsonb#>>'{}', ' ')
+		COALESCE(packet->>'Title', packet->>'title', '') || ' ' ||
+		COALESCE(packet->>'Scope', packet->>'scope', '') || ' ' ||
+		COALESCE(packet->>'Deliverables', packet->>'deliverables', '') || ' ' ||
+		COALESCE(packet->>'AcceptanceCriteria', packet->>'acceptance_criteria', '')
     )
 ) STORED;
 
