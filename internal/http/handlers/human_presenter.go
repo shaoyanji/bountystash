@@ -239,7 +239,7 @@ func landingDocument() humanDocument {
 func manifestDocument() humanDocument {
 	return humanDocument{
 		Title:   "Bountystash Manifest",
-		Summary: "Thin work packet system with examples, a review queue, immutable work versions, and exact/quotient hashes.",
+		Summary: "Thin work packet system with immutable work versions, plus a defensive CVE intelligence and bounty valuation terminal.",
 		Sections: []humanSection{
 			{
 				Heading: "Description",
@@ -257,6 +257,8 @@ func manifestDocument() humanDocument {
 							"/work/{id}",
 							"/review",
 							"/history",
+							"/vulnerabilities",
+							"/vulnerabilities/{cve_id}",
 						},
 					},
 				},
@@ -271,6 +273,9 @@ func manifestDocument() humanDocument {
 							"/api/review",
 							"/api/work/{id}",
 							"/api/events/recent",
+							"/api/vulnerabilities",
+							"/api/vulnerabilities/{cve_id}",
+							"/api/vulnerabilities/{cve_id}/valuation",
 							"/api/healthz",
 							"/api/draft",
 						},

@@ -31,6 +31,7 @@ Bountystash is:
 - deterministic in normalization and hash generation
 - readable from browser, curl/agents, and TUI
 - intentionally thin and legible
+- able to index defensive CVE intelligence from NVD, CISA KEV, and FIRST EPSS
 
 Bountystash is not:
 
@@ -87,6 +88,8 @@ Use the terminal client over HTTP for keyboard-first operation:
 - `GET /history` — system-wide recent activity ledger
 - `GET /healthz` — health probe
 - `GET /.well-known/bountystash-manifest` — discovery surface for curl/agents
+- `GET /vulnerabilities` — ranked defensive CVE terminal
+- `GET /vulnerabilities/{cve_id}` — source signals and an adjustable bounty valuation scenario
 
 ### JSON API routes
 
@@ -99,6 +102,21 @@ Use the terminal client over HTTP for keyboard-first operation:
 - `GET /api/work/{id}/history`
 - `GET /api/events/recent`
 - `POST /api/draft`
+- `GET /api/vulnerabilities`
+- `GET /api/vulnerabilities/{cve_id}`
+- `GET /api/vulnerabilities/{cve_id}/valuation`
+
+## CVE intelligence sync
+
+Apply `db/migrations/0004_vulnerability_intelligence.sql`, then ingest recently modified NVD records enriched with CISA KEV and FIRST EPSS data:
+
+```bash
+DATABASE_URL=postgres://... go run ./cmd/cve-sync --since 168h --limit 200
+```
+
+All three feeds are public. `NVD_API_KEY` is optional and only raises NVD rate limits. The current vulnerability row is a query projection, while deduplicated source payloads remain append-only in `vulnerability_observations`.
+
+The terminal priority score weights exploit probability at 50%, CVSS impact at 35%, and evidence quality at 15%. KEV membership raises the exploitation probability floor to 95%. The detail page calculates a negotiation range from exposed users, expected loss, researcher cost, confidence, fix efficacy, and a Kelly-style risk-budget cap. These are editable scenario assumptions rather than claims supplied by the public feeds.
 
 ## Representation rules
 
