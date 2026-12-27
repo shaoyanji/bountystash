@@ -1,6 +1,6 @@
 # Bountystash Decision Plane: Kelly-Shannon MCP SaaS
 
-Status: implemented on branch `feat/decision-saas-kelly-shannon`. Core packages are Go standard library only and build with `CGO_ENABLED=0`. The PostgreSQL store, per-tenant rate limiting, daily quotas and usage metering are implemented (sections 4, 8).
+Status: implemented on branch `feat/decision-saas-kelly-shannon`. Core packages are Go standard library only and build with `CGO_ENABLED=0`. The PostgreSQL store, per-tenant rate limiting, daily quotas and usage metering are implemented (sections 4, 8). The decision routes are mounted in the main web server (section 6.1), and the CVE valuation in `internal/vulnerability` uses `internal/decision/kelly` (section 3.4).
 
 ## 1. Reconciliation with the live repositories
 
@@ -10,9 +10,9 @@ This spec was written after reading `README.md`, `PLAN.md`, `AGENTS.md`, `intern
 |---|---|---|
 | Default branch | `master` (no `main` exists on `origin`). | The feature branch is cut from `origin/master`. |
 | Migrations | `db/migrations/NNNN_*.sql`, each wrapped in `BEGIN; ... COMMIT;`. There is no top-level `migrations/`. | The new schema is `db/migrations/0008_decision_plane.sql`. |
-| HTTP router | `chi` in `internal/app/routes.go`. Human routes: `/`, `POST /draft`, `/work/{id}`, `/work/{id}/history`, `/review`, `/vulnerabilities[/{id}]`. JSON: `/api/work`, `/api/work/{id}`, `/api/search`, `/api/vulnerabilities/{id}/valuation`, `/api/events/recent`, `POST /api/draft`. `/healthz` and `/api/healthz`. | Decision routes live under a new `/api/v1/decision/` prefix and `/mcp/decision`. No existing route changes. |
+| HTTP router | `chi` in `internal/app/routes.go`. Human routes: `/`, `POST /draft`, `/work/{id}`, `/work/{id}/history`, `/review`, `/vulnerabilities[/{id}]`. JSON: `/api/work`, `/api/work/{id}`, `/api/search`, `/api/vulnerabilities/{id}/valuation`, `/api/events/recent`, `POST /api/draft`. `/healthz` and `/api/healthz`. | Decision routes live under a new `/api/v1/decision/` prefix and `/mcp/decision`. They are mounted on the same chi router when `BOUNTYSTASH_DECISION_TOKENS` is set (section 6.1). No existing route changes. |
 | IDs | `work_items.id UUID`; `vulnerabilities.cve_id TEXT` with a `CVE-YYYY-NNNN+` check. | `linked_work_id` is validated as UUID and `linked_cve_id` against the same CVE regex. The migration declares matching foreign keys. |
-| Existing Kelly | `internal/vulnerability/score.go` has a private `kellyFraction` (binary, capped at 0.25, no tail/ruin handling). | Left untouched. `internal/decision/kelly` is the general engine and uses the same 0.25 default for `f_max`. Switching the CVE valuation to the new package is a follow-up. |
+| Existing Kelly | `internal/vulnerability/score.go` had a private `kellyFraction` (binary, capped at 0.25, no input validation). | Now delegates to `kelly.BinaryCapped` (section 3.4). Public API and values are unchanged for valid input. |
 | Event trail | `backend_events` is append-only and keyed by work item. | `decision_events` follows the same principle but is tenant-scoped and hash-chained. |
 | Database driver | `go.mod` already carries `pgx/v5`; `internal/app/db.go` opens it as `sql.Open("pgx", ...)`. | The stores take a `*sql.DB`. Only `cmd/bountystash-decision-mcp` imports the driver, so core packages stay standard library only. |
 | Console | `bountystash-console` is a static, 14 KB-budget site. Its Cloudflare worker proxies only `/api/contact`, `/api/status` and `/api/work` to `cmd/console-api`. | Console views in section 7 are contracts. Surfacing them needs the worker allowlist extended to `/api/v1/decision/*`. That repository was not modified. |
@@ -38,7 +38,8 @@ The ledger store is chosen at startup: in-memory, JSON-lines file (`-data`), or 
 | `internal/decision/workflow` | `Context`, hash-chained `Event`, `Store` (memory, JSON-lines file, PostgreSQL `PGStore`), `Ledger`. |
 | `internal/decision/pgfake` | Test-only in-process `database/sql` driver used to test the PostgreSQL stores without a server. |
 | `internal/mcp/decision` | Engine (the six tools), JSON-RPC server, stdio, HTTP, REST, bearer auth, `Limiter` (token bucket and daily quota), `MeterStore` (memory, file, PostgreSQL). |
-| `cmd/bountystash-decision-mcp` | Standalone binary. |
+| `internal/mcp/decision` (`NewPlane`) | One constructor that builds stores, engine, limiter and handler from a `PlaneConfig`; used by both the standalone binary and the main server, so they share configuration. |
+| `cmd/bountystash-decision-mcp` | Standalone binary (`parseConfig`, `buildPlane`, `run`). |
 
 State is event-sourced. The latest context, latest model, live telemetry, and latest verdict are all derived by replaying the tenant's ledger, so every answer is auditable.
 
@@ -106,6 +107,12 @@ Monotonic by construction: `B` falls with `ρ` and queue depth; `SNR` falls with
 **Guard.** `δ(m) = handoff·m + cross_talk·m(m-1)/2`. For each fan-out `m = 1..M` the planner computes `net(m) = Σ rate - δ(m)` and keeps the best `m`. Delegation is accepted only if `net > C_self` and `net ≥ γ C_req`. Otherwise the plan is `INFEASIBLE` and no allocation is returned. Local execution wins first when `C_self ≥ γ C_req`.
 
 **Budget binding.** `subagent_delegate_plan` reads the latest Kelly verdict for the context. Only `EXECUTE` and `HEDGE` release the approved USD budget. `ABSTAIN` and `ESCALATE_HUMAN` set `K = 0`. With no verdict the call is rejected.
+
+### 3.4 Use of the Kelly package by CVE valuation
+
+`vulnerability.Value` sizes a security spend as a binary Kelly bet: win multiple `b = expected_loss / stake`, loss multiple 1, win probability `fix_success_probability`. It calls `kelly.BinaryCapped(p, b, 1, 0.25, 0.05)`, the closed form `p - (1-p)/b` clamped to `[0, min(f_max, (1-ε)/a)]`. Because log growth is concave, clamping equals optimising on the capped interval; a test checks this against `kelly.Optimize`.
+
+Behaviour is identical to the previous private function for finite inputs (tested against the old formula over a grid). Intentional hardening: NaN or infinite inputs, and a non-positive loss or stake, return 0 instead of NaN. The 25% cap and the `[0,1]` clamp of the probability are unchanged.
 
 ## 4. Ledger and SQL
 
@@ -189,6 +196,26 @@ All routes require the bearer token. Bodies are the tool argument objects above.
 | `GET /api/v1/decision/usage?recent=N` | tenant usage for the current UTC day (N in 0..200, default 20) |
 | `POST /mcp/decision` | JSON-RPC 2.0 |
 
+### 6.1 Mounting in the main web server
+
+`internal/app/routes.go` mounts `/mcp/decision` and `/api/v1/decision/*` on the existing chi router, after all other routes. The decision handler owns the Origin allowlist, the 1 MiB body cap, bearer authentication, the rate limiter and quota, and metering, so none of that applies to any other route. The main router has no global middleware, and tests assert that `/healthz`, `/api/healthz`, `/examples`, `/api/examples`, the manifest, `/api/work`, `/vulnerabilities` and others return identical status and body with and without the plane.
+
+**Fail closed.** If `BOUNTYSTASH_DECISION_TOKENS` is unset or blank nothing is mounted and the decision paths return 404. Decision settings without tokens are ignored, and a log line says so. Any invalid decision setting (short token, unknown tier, unknown store, contradictory store options) makes startup fail rather than fall back silently.
+
+| Variable | Meaning |
+|---|---|
+| `BOUNTYSTASH_DECISION_TOKENS` | `tenant:token,...` (tokens at least 16 bytes). Enables the plane. |
+| `BOUNTYSTASH_DECISION_ORIGINS` | Comma-separated Origin allowlist. |
+| `BOUNTYSTASH_DECISION_DEFAULT_TIER` | `sandbox` (default), `desk` or `enterprise`. |
+| `BOUNTYSTASH_DECISION_TIERS` | `tenant=tier,...` overrides. |
+| `BOUNTYSTASH_DECISION_STORE` | `memory`, `file` or `postgres`. Empty means `file` if a data file is set, else `memory`. `postgres` reuses the `DATABASE_URL` pool and needs migrations 0008 and 0009. |
+| `BOUNTYSTASH_DECISION_DATA` | JSON-lines ledger for the `file` store. |
+| `BOUNTYSTASH_DECISION_USAGE_DATA` | Usage log for the `file` store; default is the data file plus `.usage`. |
+
+The standalone binary reads the same `BOUNTYSTASH_DECISION_*` variables, plus `DECISION_PG_DSN` for its own PostgreSQL pool. A flag overrides its environment variable. `-pg-dsn` cannot be combined with `-data` or `-usage-data`. Limiter and meter state is per process, so the web server and a standalone instance do not share buckets.
+
+The `memory` store loses data on restart and the `file` store is for a single process. Use `postgres` for a durable deployment.
+
 ## 7. Console UI contracts (`bountystash-console`, read-only reference)
 
 The console is static HTML with a 14 KB budget, so each view should be a small progressive enhancement that fetches one JSON document.
@@ -253,9 +280,10 @@ Billing, invoicing and token rotation are not implemented.
 1. Done: engine, tools, REST, file ledger, `0008` migration, tests.
 2. Done: PostgreSQL ledger store, `0009` metering migration, rate limiting, quotas, usage endpoint, `-pg-dsn`.
 3. Next: run `TestPGStoreLive` and both migrations against a real PostgreSQL server (this was not possible here).
-4. Mount `/api/v1/decision` in `internal/app/routes.go` behind the same token auth, and extend the console worker allowlist.
-5. Replace `vulnerability.kellyFraction` with `kelly.Evaluate` and add a Student-t tail option to the model builder.
-6. Shared rate-limit state across replicas, token rotation, billing.
+4. Done: decision routes mounted in `internal/app/routes.go` (token auth, fail closed).
+5. Done: `vulnerability.kellyFraction` uses `kelly.BinaryCapped`.
+6. Next: extend the console worker allowlist; add a Student-t tail option to the model builder.
+7. Shared rate-limit state across replicas, token rotation, billing.
 
 ## 10. Verification
 
@@ -267,3 +295,6 @@ Tests (all in `go test -race -count=1 ./...`):
 - PostgreSQL store (through `pgfake`): contract parity with the memory and file stores, every statement tenant-scoped, RLS emulation, rollback on SQL error and foreign-key failure, bad-input rejection, 12 concurrent writers across two tenants producing single unforked chains.
 - Limiter: bucket burst and refill math with an injected clock, Retry-After rounding, batch charging, daily quota and UTC rollover, quota denial not burning tokens, tenant isolation, bounded memory, restart seeding, plan precedence, exact concurrency (20 goroutines admit exactly `burst` calls).
 - Metering and HTTP: 429 headers and JSON-RPC error shape, quota 429 over MCP and REST, per-operation totals and daily remaining on `/usage`, tenant-scoped usage, 429 not stored, file persistence and quota surviving a restart, metering failure not failing a request, backwards compatibility with no limiter or meter.
+- Main server (`internal/app`): decision plane disabled without tokens (404), invalid settings fail startup, 401/403/413/429 behaviour on the mounted routes, tier overrides, usage endpoint, file and PostgreSQL store selection, `LoadConfig` environment parsing, and unchanged status and body for existing routes with and without the plane.
+- Standalone command: flag and environment precedence, `-pg-dsn` exclusion with `-data`/`-usage-data`, validation before any store opens, memory and file wiring (including restart persistence and corrupt-ledger refusal), PostgreSQL wiring through `pgfake`, stdio `initialize` and `tools/list` over pipes, HTTP serve and graceful shutdown.
+- CVE valuation: parity with the previous Kelly formula over a grid, agreement with `kelly.Optimize`, edge cases (no edge, extreme payoffs, NaN and Inf), and a source check that no private Kelly arithmetic remains.

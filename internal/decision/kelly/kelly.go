@@ -122,6 +122,26 @@ func Binary(p, b, a float64) ([]Outcome, error) {
 // BinaryRaw is the closed form f = p/a - (1-p)/b (may be negative).
 func BinaryRaw(p, b, a float64) float64 { return p/a - (1-p)/b }
 
+// BinaryCapped returns the closed-form binary Kelly fraction clamped to
+// [0, min(fMax, ruinCap)], where ruinCap = (1-epsRuin)/a is the largest stake
+// that keeps 1 - f*a >= epsRuin. Because the log-growth objective is concave,
+// clamping the unconstrained optimum equals optimising on the capped interval.
+//
+// It fails closed: non-finite inputs, p outside [0,1], b <= 0, a <= 0,
+// fMax <= 0 or epsRuin outside (0,1) all return 0.
+func BinaryCapped(p, b, a, fMax, epsRuin float64) float64 {
+	if !finite(p) || p < 0 || p > 1 || !finite(b) || b <= 0 || !finite(a) || a <= 0 ||
+		!finite(fMax) || fMax <= 0 || !finite(epsRuin) || epsRuin <= 0 || epsRuin >= 1 {
+		return 0
+	}
+	upper := math.Min(fMax, (1-epsRuin)/a)
+	f := BinaryRaw(p, b, a)
+	if !finite(f) {
+		return 0
+	}
+	return clamp(f, 0, upper)
+}
+
 // Validate checks a payoff table and returns it normalised (probabilities sum
 // to 1 within 1e-9). Atoms with zero probability are dropped.
 func Validate(out []Outcome) ([]Outcome, error) {

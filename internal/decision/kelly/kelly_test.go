@@ -307,3 +307,36 @@ func TestFrontier(t *testing.T) {
 		t.Fatalf("%v %v", pts, err)
 	}
 }
+
+func TestBinaryCapped(t *testing.T) {
+	nan, inf := math.NaN(), math.Inf(1)
+	if got := BinaryCapped(0.6, 1, 1, 0.25, 0.05); math.Abs(got-0.2) > 1e-12 {
+		t.Fatalf("interior: %v", got)
+	}
+	if got := BinaryCapped(0.9, 5, 1, 0.25, 0.05); got != 0.25 {
+		t.Fatalf("f_max cap: %v", got)
+	}
+	// Ruin cap (1-eps)/a binds when a is large and f_max is loose.
+	if got := BinaryCapped(0.99, 100, 4, 1, 0.2); math.Abs(got-0.2) > 1e-12 {
+		t.Fatalf("ruin cap: %v", got)
+	}
+	if got := BinaryCapped(0.4, 1, 1, 0.25, 0.05); got != 0 {
+		t.Fatalf("no edge: %v", got)
+	}
+	for _, c := range [][5]float64{{nan, 1, 1, .25, .05}, {.5, inf, 1, .25, .05}, {.5, 0, 1, .25, .05}, {.5, 1, -1, .25, .05},
+		{1.5, 1, 1, .25, .05}, {.5, 1, 1, 0, .05}, {.5, 1, 1, .25, 0}, {.5, 1, 1, .25, 1}, {.5, 1, 1, nan, .05}} {
+		if got := BinaryCapped(c[0], c[1], c[2], c[3], c[4]); got != 0 {
+			t.Errorf("%v accepted: %v", c, got)
+		}
+	}
+	// Matches the numeric optimiser on [0, cap].
+	r := rand.New(rand.NewSource(3))
+	for i := 0; i < 200; i++ {
+		p, b, a := r.Float64(), 0.1+5*r.Float64(), 0.1+2*r.Float64()
+		out, _ := Binary(p, b, a)
+		cap := math.Min(0.3, RuinCap(out, 0.05))
+		if want, got := Optimize(out, cap), BinaryCapped(p, b, a, 0.3, 0.05); math.Abs(want-got) > 1e-9 {
+			t.Fatalf("p=%v b=%v a=%v: closed %v optimiser %v", p, b, a, got, want)
+		}
+	}
+}
