@@ -311,28 +311,7 @@ func (s *Service) ListRecentWork(ctx context.Context, limit int) ([]WorkSummary,
 	}
 	defer rows.Close()
 
-	out := make([]WorkSummary, 0, limit)
-	for rows.Next() {
-		var (
-			row       WorkSummary
-			rawPacket []byte
-		)
-		if err := rows.Scan(&row.ID, &row.Kind, &row.Visibility, &row.Status, &row.CreatedAt, &rawPacket); err != nil {
-			return nil, err
-		}
-		var packet packets.NormalizedPacket
-		if err := json.Unmarshal(rawPacket, &packet); err != nil {
-			return nil, err
-		}
-		row.Title = packet.Title
-		out = append(out, row)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	return out, nil
+	return scanWorkSummaries(rows, limit)
 }
 
 func (s *Service) ReviewQueue(ctx context.Context) (ReviewQueueData, error) {
@@ -404,28 +383,9 @@ func (s *Service) WorkHistory(ctx context.Context, workID string) ([]Event, erro
 
 	out := make([]Event, 0)
 	for rows.Next() {
-		var (
-			event        Event
-			payloadBytes []byte
-			versionID    sql.NullString
-		)
-		if err := rows.Scan(
-			&event.ID,
-			&event.EventType,
-			&event.WorkItemID,
-			&versionID,
-			&payloadBytes,
-			&event.CreatedAt,
-		); err != nil {
+		event, err := scanEvent(rows.Scan)
+		if err != nil {
 			return nil, err
-		}
-		if versionID.Valid {
-			event.WorkVersionID = ptrString(versionID.String)
-		} else {
-			event.WorkVersionID = nil
-		}
-		if payloadBytes != nil {
-			event.Payload = append(json.RawMessage(nil), payloadBytes...)
 		}
 		out = append(out, event)
 	}
@@ -434,6 +394,37 @@ func (s *Service) WorkHistory(ctx context.Context, workID string) ([]Event, erro
 		return nil, err
 	}
 	return out, nil
+}
+
+// scanEvent reads one backend_events row. Both the work item and work version
+// columns are nullable — intake_received and packet_normalized happen before a
+// work item exists — so a plain string scan turns a legitimately NULL column
+// into a 500 on /history.
+func scanEvent(scan func(...any) error) (Event, error) {
+	var (
+		event        Event
+		workItemID   sql.NullString
+		versionID    sql.NullString
+		payloadBytes []byte
+	)
+	if err := scan(
+		&event.ID,
+		&event.EventType,
+		&workItemID,
+		&versionID,
+		&payloadBytes,
+		&event.CreatedAt,
+	); err != nil {
+		return Event{}, err
+	}
+	event.WorkItemID = workItemID.String
+	if versionID.Valid {
+		event.WorkVersionID = ptrString(versionID.String)
+	}
+	if payloadBytes != nil {
+		event.Payload = append(json.RawMessage(nil), payloadBytes...)
+	}
+	return event, nil
 }
 
 func (s *Service) RecentEvents(ctx context.Context, limit int) ([]Event, error) {
@@ -452,28 +443,9 @@ func (s *Service) RecentEvents(ctx context.Context, limit int) ([]Event, error) 
 
 	out := make([]Event, 0, limit)
 	for rows.Next() {
-		var (
-			event        Event
-			payloadBytes []byte
-			versionID    sql.NullString
-		)
-		if err := rows.Scan(
-			&event.ID,
-			&event.EventType,
-			&event.WorkItemID,
-			&versionID,
-			&payloadBytes,
-			&event.CreatedAt,
-		); err != nil {
+		event, err := scanEvent(rows.Scan)
+		if err != nil {
 			return nil, err
-		}
-		if versionID.Valid {
-			event.WorkVersionID = ptrString(versionID.String)
-		} else {
-			event.WorkVersionID = nil
-		}
-		if payloadBytes != nil {
-			event.Payload = append(json.RawMessage(nil), payloadBytes...)
 		}
 		out = append(out, event)
 	}
@@ -717,26 +689,5 @@ func (s *Service) SearchWork(ctx context.Context, query string, limit int) ([]Wo
 	}
 	defer rows.Close()
 
-	out := make([]WorkSummary, 0, limit)
-	for rows.Next() {
-		var (
-			row       WorkSummary
-			rawPacket []byte
-		)
-		if err := rows.Scan(&row.ID, &row.Kind, &row.Visibility, &row.Status, &row.CreatedAt, &rawPacket); err != nil {
-			return nil, err
-		}
-		var packet packets.NormalizedPacket
-		if err := json.Unmarshal(rawPacket, &packet); err != nil {
-			return nil, err
-		}
-		row.Title = packet.Title
-		out = append(out, row)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	return out, nil
+	return scanWorkSummaries(rows, limit)
 }

@@ -536,7 +536,7 @@ type expectation struct {
 	query  string
 	rows   *mockRows
 	result sql.Result
-	err     error
+	err    error
 }
 
 type execExpectation struct {
@@ -612,13 +612,13 @@ func TestServiceGetWork(t *testing.T) {
 
 	createdAt := time.Date(2026, 3, 30, 12, 0, 0, 0, time.UTC)
 	packet := map[string]interface{}{
-		"title":              "Test Work",
-		"kind":               "bounty",
-		"scope":              []string{"scope1"},
-		"deliverables":       []string{"deliver1"},
+		"title":               "Test Work",
+		"kind":                "bounty",
+		"scope":               []string{"scope1"},
+		"deliverables":        []string{"deliver1"},
 		"acceptance_criteria": []string{"accept1"},
 		"reward_model":        "fixed",
-		"visibility":         "public",
+		"visibility":          "public",
 	}
 	packetBytes, _ := json.Marshal(packet)
 	recorder.ExpectQuery("SELECT wi.kind").WillReturnRows(
@@ -700,13 +700,13 @@ func TestServiceCreateWorkVersion(t *testing.T) {
 	// First GetWork call - expects a SELECT query
 	createdAt := time.Date(2026, 3, 30, 12, 0, 0, 0, time.UTC)
 	packet := map[string]interface{}{
-		"title":              "Original Title",
-		"kind":               "bounty",
-		"scope":              []string{"scope1"},
-		"deliverables":       []string{"deliver1"},
+		"title":               "Original Title",
+		"kind":                "bounty",
+		"scope":               []string{"scope1"},
+		"deliverables":        []string{"deliver1"},
 		"acceptance_criteria": []string{"accept1"},
 		"reward_model":        "fixed",
-		"visibility":         "public",
+		"visibility":          "public",
 	}
 	packetBytes, _ := json.Marshal(packet)
 	recorder.ExpectQuery("SELECT wi.kind").WillReturnRows(
@@ -737,13 +737,13 @@ func TestServiceCreateWorkVersion(t *testing.T) {
 
 	svc := NewService(db, nil)
 	input := packets.DraftInput{
-		Title:               "Updated Title",
-		Kind:                "bounty",
-		Scope:               "scope1",
-		Deliverables:        "deliver1",
-		AcceptanceCriteria:  "accept1",
-		RewardModel:         "fixed",
-		Visibility:          "public",
+		Title:              "Updated Title",
+		Kind:               "bounty",
+		Scope:              "scope1",
+		Deliverables:       "deliver1",
+		AcceptanceCriteria: "accept1",
+		RewardModel:        "fixed",
+		Visibility:         "public",
 	}
 	detail, validation, err := svc.CreateWorkVersion(context.Background(), "work-1", input)
 	if err != nil {
@@ -880,13 +880,13 @@ func TestServiceCreateWorkVersion_ValidationErrors(t *testing.T) {
 	// First GetWork call
 	createdAt := time.Date(2026, 3, 30, 12, 0, 0, 0, time.UTC)
 	packet := map[string]interface{}{
-		"title":              "Original Title",
-		"kind":               "bounty",
-		"scope":              []string{"scope1"},
-		"deliverables":       []string{"deliver1"},
+		"title":               "Original Title",
+		"kind":                "bounty",
+		"scope":               []string{"scope1"},
+		"deliverables":        []string{"deliver1"},
 		"acceptance_criteria": []string{"accept1"},
 		"reward_model":        "fixed",
-		"visibility":         "public",
+		"visibility":          "public",
 	}
 	packetBytes, _ := json.Marshal(packet)
 	recorder.ExpectQuery("SELECT wi.kind").WillReturnRows(
@@ -969,7 +969,7 @@ func TestServiceReviewQueueDBError(t *testing.T) {
 	db, recorder := newMockDB(t)
 	defer func() { _ = db.Close() }()
 
-	// Return error on query  
+	// Return error on query
 	recorder.ExpectQuery("SELECT wi.id")
 
 	svc := NewService(db, nil)
@@ -1048,11 +1048,11 @@ func TestCreateWorkBeginTxError(t *testing.T) {
 
 	// First event (intake_received) will succeed
 	recorder.ExpectExec("INSERT INTO backend_events")
-	
+
 	// Begin transaction will fail
 	// We can't easily mock BeginTx error with current setup
 	// This test documents the gap
-	
+
 	svc := NewService(db, nil)
 	_, _, err := svc.CreateWork(context.Background(), packets.DraftInput{
 		Title:      "Test",
@@ -1070,11 +1070,11 @@ func TestCreateWorkQueryRowError(t *testing.T) {
 	recorder.ExpectExec("INSERT INTO backend_events")
 	recorder.ExpectExec("INSERT INTO backend_events")
 	recorder.ExpectBegin()
-	
+
 	// Make the INSERT INTO work_items query fail
 	// This is complex with current mock - the ExpectQuery needs to be used
 	// The INSERT uses QueryRowContext which is actually exec, not query
-	
+
 	svc := NewService(db, nil)
 	_, _, err := svc.CreateWork(context.Background(), packets.DraftInput{
 		Title:      "Test",
@@ -1249,13 +1249,13 @@ func TestCreateWorkVersionWithDispatcher_WebhookEnqueue(t *testing.T) {
 
 	createdAt := time.Date(2026, 3, 30, 12, 0, 0, 0, time.UTC)
 	packet := map[string]interface{}{
-		"title":              "Original Title",
-		"kind":               "bounty",
-		"scope":              []string{"scope1"},
-		"deliverables":       []string{"deliver1"},
+		"title":               "Original Title",
+		"kind":                "bounty",
+		"scope":               []string{"scope1"},
+		"deliverables":        []string{"deliver1"},
 		"acceptance_criteria": []string{"accept1"},
 		"reward_model":        "fixed",
-		"visibility":         "public",
+		"visibility":          "public",
 	}
 	packetBytes, _ := json.Marshal(packet)
 	recorder.ExpectQuery("SELECT wi.kind").WillReturnRows(
@@ -1277,13 +1277,13 @@ func TestCreateWorkVersionWithDispatcher_WebhookEnqueue(t *testing.T) {
 	svc := NewService(db, dispatcher)
 
 	input := packets.DraftInput{
-		Title:               "Updated Title",
-		Kind:                "bounty",
-		Scope:               "scope1",
-		Deliverables:        "deliver1",
-		AcceptanceCriteria:  "accept1",
-		RewardModel:         "fixed",
-		Visibility:          "public",
+		Title:              "Updated Title",
+		Kind:               "bounty",
+		Scope:              "scope1",
+		Deliverables:       "deliver1",
+		AcceptanceCriteria: "accept1",
+		RewardModel:        "fixed",
+		Visibility:         "public",
 	}
 	detail, validation, err := svc.CreateWorkVersion(context.Background(), "work-1", input)
 	if err != nil {

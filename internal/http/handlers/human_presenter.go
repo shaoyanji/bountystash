@@ -166,6 +166,8 @@ func landingDocument() humanDocument {
 
 	usefulRoutes := []string{
 		"/ - landing page with featured examples, recent activity preview, and intake form",
+		"/examples - index of seeded example packets",
+		"/search?q={term} - full-text search across current work versions",
 		"/review - reviewer queue with private security separated",
 		"/history - system-wide recent event ledger",
 		"/work/{id} - persisted work detail when you already have a work item ID",
@@ -204,6 +206,7 @@ func landingDocument() humanDocument {
 						Items: []string{
 							"/api/examples - seeded examples as JSON",
 							"/api/examples/{slug} - one seeded example as JSON",
+							"/api/search?q={term} - full-text search results as JSON",
 							"/api/review - review queue as JSON",
 							"/api/work - recent work items as JSON",
 							"/api/work/{id} - one persisted work item as JSON",
@@ -253,7 +256,9 @@ func manifestDocument() humanDocument {
 					{
 						Items: []string{
 							"/",
+							"/examples",
 							"/examples/{slug}",
+							"/search?q={term}",
 							"/work/{id}",
 							"/review",
 							"/history",
@@ -269,7 +274,9 @@ func manifestDocument() humanDocument {
 							"/api/examples",
 							"/api/examples/{slug}",
 							"/api/review",
+							"/api/search?q={term}",
 							"/api/work/{id}",
+							"/api/work/{id}/history",
 							"/api/events/recent",
 							"/api/healthz",
 							"/api/draft",

@@ -408,6 +408,49 @@ Additionally merged (out-of-scope but useful):
 - Webhook notifications (`internal/events/webhook.go`)
 - Examples index page (`/examples`)
 
+### Surface wiring pass (2026-11-10)
+
+The merged code above existed but was not reachable: three handlers were written,
+built, and tested without a route. This pass made the implemented surface real
+and left the rest explicitly blocked rather than half-wired.
+
+- Wired `GET /examples` (index), `GET /search` and `GET /api/search`. The index
+  owns the nav's Examples link; the search form in the layout is a plain `GET`
+  form, so search works with JavaScript disabled.
+- `/search` follows the human-route contract (HTML for browsers, readable
+  markdown/JSON for non-browser clients); `/api/search` stays JSON whatever the
+  `Accept` header says.
+- `POST /work/{id}/versions` stays **unwired on purpose**. Its handler requires an
+  authenticated user, and `internal/auth.VerifyToken` decodes the JWT payload
+  without verifying the signature — wiring it would let a forged token create
+  versions. The gate is JWKS signature verification, then the route.
+- CI now triggers on `master` (the default branch) as well as `main`, and runs
+  `go vet` before the Nix builds. Cyclomatic complexity is reported, not gated:
+  13 functions are already over the repo's threshold of 8 (the TUI's `Update` is
+  40), so the gate needs that loop split first.
+- `db/migrations/0003_search.sql` never applied — it called
+  `array_to_string(text, text)`, which does not exist, so `search_vector` was
+  never created and every `/search` returned 500. Fixed in place with
+  `translate(...)`, which is immutable and legal in a generated column.
+- `service.RecentEvents` scanned the nullable `work_item_id` into a `string`, so
+  `/history` and `/api/events/recent` were 500 on any real database. Event rows
+  now scan through `scanEvent` with `sql.NullString`.
+- `packets.NormalizedPacket` had no JSON tags, so a stored packet read
+  `{"Title":...}` while every SQL projection asked for `packet->>'title'`. The
+  generated `search_vector` was therefore always empty and `/search` matched
+  nothing. The struct now carries the snake_case tags the schema already assumed.
+  **This changes canonical JSON, and therefore `exact_hash`, for new rows.**
+  Rows written earlier keep the hashes they were given; nothing rewrites them.
+- `GET /history` passed a struct without `.WorkID` to `history.tmpl`, which
+  evaluates that field. The template failed during execution — after the status
+  line — so the page returned 200 with a truncated body. Both history routes now
+  share `historyPageData`, and the verification gate fails on a body that does
+  not close with `</html>`.
+- `Taskfile.yml` now defines the tasks README documents: `check:go`,
+  `check:nix`, `check:all`, `build:web`, `build:tui`, `build:all`,
+  `version:show`, `version:sync`, `dev:shell`, `hash:update:default`,
+  `hash:update:tui`.
+
 ---
 
 ## Summary
@@ -418,3 +461,30 @@ Prefer correctness over novelty.
 Add graph-like behavior through normal tables first.
 Treat provenance as a concrete storage and policy layer.
 Keep the frontend lean and the backend disciplined.
+
+### Console backend (2026-11-11)
+
+bountystash.com had no backend: the only dynamic surface was a Pages Function
+that POSTed to Resend and stored nothing, so a provider outage lost the enquiry
+and answered 502, which invites a duplicate.
+
+- `cmd/console-api` is a second binary, not a mode of `cmd/web`: a console deploy
+  must not be able to restart intake. Routes: `/healthz`, `/api/status`,
+  `/api/work?limit=`, `POST /api/contact`.
+- `db/migrations/0004_console.sql` adds `console_messages`; the row is written
+  before the mail attempt, and delivery outcome is a column (`stored` | `sent` |
+  `failed` + reason). Mail without `RESEND_API_KEY` is a supported state.
+- `internal/console.Mailer` keeps the Resend path the worker used (the domain
+  already signs with its DKIM key) and reports the provider's status text.
+- `/api/work` filters `visibility = 'public'` in SQL — a query parameter cannot
+  widen it. CORS is an allowlist with `Vary: Origin`; `*` is answered as `*`.
+- `service.scanWorkSummaries` now backs `ListRecentWork`, `SearchWork` and
+  `ListPublicWork`, so the packet-unmarshal rule has one home.
+- The console side is `BOUNTYSTASH_API` in `src/contact-worker.js`: proxy the
+  contact form, fall back to the local Resend path on 5xx or unreachable
+  backend, and serve `/api/status` + `/api/work` only when configured. The
+  14 KB page budget is untouched — the worker is not in the TCP window.
+- Applied on clanker: binary at `/data/bin/console-api`, Postgres in the `bs-pg`
+  container on 127.0.0.1:55432, migration 0004 applied, process detached with
+  `setsid` (a plain `pkill -f console-api` inside an ssh one-liner kills the
+  session itself — use `pkill -x`).

@@ -82,7 +82,9 @@ Use the terminal client over HTTP for keyboard-first operation:
 - `POST /draft` — normalize + validate + persist + redirect
 - `GET /work/{id}` — persisted work detail
 - `GET /work/{id}/history` — curated per-work history timeline
+- `GET /examples` — index of seeded example packets
 - `GET /examples/{slug}` — seeded example pages
+- `GET /search?q=...` — full-text search across current work versions
 - `GET /review` — minimal reviewer queue
 - `GET /history` — system-wide recent activity ledger
 - `GET /healthz` — health probe
@@ -93,12 +95,49 @@ Use the terminal client over HTTP for keyboard-first operation:
 - `GET /api/healthz`
 - `GET /api/examples`
 - `GET /api/examples/{slug}`
+- `GET /api/search?q=...`
 - `GET /api/review`
 - `GET /api/work`
 - `GET /api/work/{id}`
 - `GET /api/work/{id}/history`
 - `GET /api/events/recent`
 - `POST /api/draft`
+
+### Console backend routes
+
+`cmd/console-api` is the service bountystash.com calls. It is a separate binary
+from `cmd/web`, so a console deploy can never restart intake, and it shares only
+the database.
+
+- `GET /healthz` — plain-text liveness; touches nothing
+- `GET /api/status` — version, uptime, database state, work-item and message counts
+- `GET /api/work?limit=...` — public work only, newest first, cached for 60 s
+- `POST /api/contact` — the console's contact form: validate, **store**, then mail
+- `GET /admin/messages` — stored enquiries, operator only; not on the public edge (see below)
+
+The contact route stores the message before it attempts delivery, so a mail
+outage is a column (`delivery = 'failed'`) rather than a lost enquiry. Without
+`RESEND_API_KEY` nothing is mailed and every message is kept with
+`delivery = 'stored'`.
+
+Environment: `DATABASE_URL`, `PORT` (default 8081), `ALLOWED_ORIGINS`
+(comma-separated; defaults to bountystash.com and the Pages preview),
+`RESEND_API_KEY`, `CONTACT_FROM`, `CONTACT_TO`. CORS is an allowlist: an origin
+that is not listed gets no `Access-Control-Allow-Origin` at all.
+
+`CONSOLE_ADMIN_TOKEN` closes `/admin/messages`: HTTP Basic, any username, the
+token as the password, compared in constant time. Unset, the route answers 404
+rather than 401, so a deploy that never set one does not advertise a page it
+would then have to defend. The page is read-only — it lists stored enquiries
+newest first and writes nothing; the body is escaped by `html/template` because
+it is whatever a stranger typed.
+
+The service is public at `https://api.bountystash.com` through a Cloudflare
+Tunnel from clanker: outbound only, so it needs no inbound port on a box with no
+public address, with `api` as a proxied CNAME to the tunnel. The tunnel's
+ingress answers 404 for `/admin` before the request reaches the backend, so the
+operator page stays off the public edge — read it on the box, or through an ssh
+forward to 8081.
 
 ## Representation rules
 
@@ -137,7 +176,7 @@ Examples are currently exposed through seeded example routes such as:
 - `/examples/webhook-rfq`
 - `/examples/pipeline-rfp`
 
-There is not yet a standalone `/examples` index route. For now, the product uses seeded example entry points directly and keeps the diff surface narrow.
+`/examples` lists the seeded packets, and each card links through to its `/examples/{slug}` page. `curl -H 'User-Agent: curl/8' /examples` returns the same list as readable markdown.
 
 ## Run web
 
@@ -321,7 +360,7 @@ When Go dependencies or Nix inputs change, update `vendorHash` in `flake.nix`:
 4. Replace `fakeHash` with the real hash
 5. Run `task check:nix` to verify
 
-Or use: `task hash:update:default` / `task hash:update:tui`
+`task hash:update:default` / `task hash:update:tui` print the hash nix reports and the line to paste, without editing `flake.nix` — both packages share one dependency set today, so a blind rewrite would hit the wrong package the day they diverge.
 
 ## Release Artifacts
 

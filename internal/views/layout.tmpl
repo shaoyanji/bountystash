@@ -17,10 +17,15 @@
         <a class="brand" href="/">bounty<span>stash</span></a>
         <ul class="nav-links">
           <li><a href="/"{{if eq .NavActive "home"}} aria-current="page"{{end}}>Home</a></li>
-          <li><a href="/examples/auth-loop"{{if eq .NavActive "examples"}} aria-current="page"{{end}}>Examples</a></li>
+          <li><a href="/examples"{{if eq .NavActive "examples"}} aria-current="page"{{end}}>Examples</a></li>
           <li><a href="/review"{{if eq .NavActive "review"}} aria-current="page"{{end}}>Review</a></li>
           <li><a href="/history"{{if eq .NavActive "history"}} aria-current="page"{{end}}>History</a></li>
           <li><a href="/.well-known/bountystash-manifest">API</a></li>
+          <li>
+            <form class="nav-search" method="get" action="/search" role="search">
+              <input type="search" name="q" placeholder="Search work" aria-label="Search work items">
+            </form>
+          </li>
         </ul>
       </div>
     </nav>
