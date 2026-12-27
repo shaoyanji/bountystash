@@ -91,10 +91,7 @@ func (h *SearchHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		Results:   rows,
 	}
 
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := searchTemplate.ExecuteTemplate(w, "layout", data); err != nil {
-		http.Error(w, "template render error", http.StatusInternalServerError)
-	}
+	renderHTML(w, searchTemplate, data)
 }
 
 type searchPageData struct {

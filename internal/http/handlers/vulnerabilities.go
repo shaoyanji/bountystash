@@ -64,10 +64,7 @@ func (h *VulnerabilityHandler) HandleIndex(w http.ResponseWriter, r *http.Reques
 		FreshWithinDays: query.FreshWithinDays,
 		ChainOnly:       query.ChainCandidatesOnly,
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := vulnerabilityIndexTemplate.ExecuteTemplate(w, "layout", data); err != nil {
-		http.Error(w, "template render error", http.StatusInternalServerError)
-	}
+	renderHTML(w, vulnerabilityIndexTemplate, data)
 }
 
 func (h *VulnerabilityHandler) HandleShow(w http.ResponseWriter, r *http.Request) {
@@ -103,10 +100,7 @@ func (h *VulnerabilityHandler) HandleShow(w http.ResponseWriter, r *http.Request
 			NegotiationGap:    formatMoney(valuation.NegotiationGap),
 		},
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := vulnerabilityShowTemplate.ExecuteTemplate(w, "layout", data); err != nil {
-		http.Error(w, "template render error", http.StatusInternalServerError)
-	}
+	renderHTML(w, vulnerabilityShowTemplate, data)
 }
 
 func (h *VulnerabilityHandler) HandleAPIList(w http.ResponseWriter, r *http.Request) {
