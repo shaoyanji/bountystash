@@ -57,7 +57,7 @@ jobs:
       - name: Cyclomatic complexity (report)
         if: always()
         continue-on-error: true
-        run: "$(go env GOPATH)/bin/gocyclo" -over 8 .
+        run: '"$(go env GOPATH)/bin/gocyclo" -over 8 .'
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@v18
