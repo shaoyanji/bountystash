@@ -19,6 +19,7 @@ const (
 	CodeInvalidParams  = -32602
 	CodeInternal       = -32603
 	CodeNotFound       = -32002 // MCP: resource not found
+	CodeRateLimited    = -32029 // implementation-defined: rate limit or daily quota exceeded
 )
 
 // Latest protocol version this server speaks; older ones are accepted.
@@ -39,6 +40,7 @@ type rpcRequest struct {
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
 }
 
 type rpcResponse struct {
@@ -60,7 +62,7 @@ func errResp(id json.RawMessage, code int, msg string) rpcResponse {
 	if len(id) == 0 {
 		id = nullID
 	}
-	return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{code, msg}}
+	return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: code, Message: msg}}
 }
 
 // Handle processes one JSON-RPC payload (single or batch) for tenant. ok is
@@ -166,7 +168,7 @@ func (s *Server) dispatch(tenant string, req rpcRequest) (any, *rpcError) {
 		}
 		dec := json.NewDecoder(bytes.NewReader(req.Params))
 		if err := dec.Decode(&p); err != nil || p.Name == "" {
-			return nil, &rpcError{CodeInvalidParams, "tools/call requires params.name"}
+			return nil, &rpcError{Code: CodeInvalidParams, Message: "tools/call requires params.name"}
 		}
 		out, err := s.Engine.CallTool(tenant, p.Name, p.Arguments)
 		switch {
@@ -174,18 +176,18 @@ func (s *Server) dispatch(tenant string, req rpcRequest) (any, *rpcError) {
 			b, _ := json.Marshal(out)
 			return map[string]any{"content": []any{map[string]any{"type": "text", "text": string(b)}}, "structuredContent": json.RawMessage(b), "isError": false}, nil
 		case errors.Is(err, ErrUnknown):
-			return nil, &rpcError{CodeInvalidParams, "unknown tool"}
+			return nil, &rpcError{Code: CodeInvalidParams, Message: "unknown tool"}
 		case errors.Is(err, ErrBadParams):
-			return nil, &rpcError{CodeInvalidParams, err.Error()}
+			return nil, &rpcError{Code: CodeInvalidParams, Message: err.Error()}
 		case errors.Is(err, ErrNotFound):
 			return map[string]any{"content": []any{map[string]any{"type": "text", "text": "not found"}}, "isError": true}, nil
 		default:
-			return nil, &rpcError{CodeInternal, "internal error"}
+			return nil, &rpcError{Code: CodeInternal, Message: "internal error"}
 		}
 	case "resources/list":
 		ids, err := s.Engine.ContextIDs(tenant)
 		if err != nil {
-			return nil, &rpcError{CodeInternal, "internal error"}
+			return nil, &rpcError{Code: CodeInternal, Message: "internal error"}
 		}
 		list := []any{resDesc("bountystash://agents/capacity", "Agent capacity", "Live SNR table per agent and task class")}
 		for _, id := range ids {
@@ -203,11 +205,11 @@ func (s *Server) dispatch(tenant string, req rpcRequest) (any, *rpcError) {
 			URI string `json:"uri"`
 		}
 		if err := json.Unmarshal(req.Params, &p); err != nil || p.URI == "" {
-			return nil, &rpcError{CodeInvalidParams, "resources/read requires params.uri"}
+			return nil, &rpcError{Code: CodeInvalidParams, Message: "resources/read requires params.uri"}
 		}
 		return s.readResource(tenant, p.URI)
 	}
-	return nil, &rpcError{CodeMethodNotFound, "method not found"}
+	return nil, &rpcError{Code: CodeMethodNotFound, Message: "method not found"}
 }
 
 func resDesc(uri, name, desc string) map[string]any {
@@ -217,7 +219,7 @@ func resDesc(uri, name, desc string) map[string]any {
 func (s *Server) readResource(tenant, uri string) (any, *rpcError) {
 	u, err := url.Parse(uri)
 	if err != nil || u.Scheme != "bountystash" {
-		return nil, &rpcError{CodeInvalidParams, "unsupported uri"}
+		return nil, &rpcError{Code: CodeInvalidParams, Message: "unsupported uri"}
 	}
 	parts := strings.Split(strings.Trim(u.Host+u.Path, "/"), "/")
 	var data any
@@ -229,13 +231,13 @@ func (s *Server) readResource(tenant, uri string) (any, *rpcError) {
 	case len(parts) == 2 && parts[0] == "agents" && parts[1] == "capacity":
 		data, err = s.Engine.Capacity(tenant)
 	default:
-		return nil, &rpcError{CodeInvalidParams, "unsupported uri"}
+		return nil, &rpcError{Code: CodeInvalidParams, Message: "unsupported uri"}
 	}
 	switch {
 	case errors.Is(err, ErrNotFound):
-		return nil, &rpcError{CodeNotFound, "resource not found"}
+		return nil, &rpcError{Code: CodeNotFound, Message: "resource not found"}
 	case err != nil:
-		return nil, &rpcError{CodeInternal, "internal error"}
+		return nil, &rpcError{Code: CodeInternal, Message: "internal error"}
 	}
 	b, _ := json.Marshal(data)
 	return map[string]any{"contents": []any{map[string]any{"uri": uri, "mimeType": "application/json", "text": string(b)}}}, nil

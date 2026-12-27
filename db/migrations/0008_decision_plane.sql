@@ -12,8 +12,12 @@ CREATE TABLE decision_events (
     kind          TEXT        NOT NULL CHECK (kind IN ('context.snapshot','model.built','kelly.verdict','delegation.plan','outcome.recorded')),
     at            TIMESTAMPTZ NOT NULL,
     payload       JSONB       NOT NULL,
+    -- Exact bytes the hash chain was computed over. JSONB reorders keys and
+    -- rewrites numbers, so verification must use this column, not payload.
+    payload_raw   TEXT        NOT NULL,
     prev_hash     CHAR(64)    NOT NULL,
     hash          CHAR(64)    NOT NULL,
+    CONSTRAINT decision_events_payload_consistent CHECK (payload_raw::jsonb = payload),
     CONSTRAINT decision_events_tenant_seq_unique UNIQUE (tenant_id, tenant_seq),
     CONSTRAINT decision_events_hash_unique UNIQUE (tenant_id, hash)
 );

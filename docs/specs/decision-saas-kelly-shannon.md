@@ -1,6 +1,6 @@
 # Bountystash Decision Plane: Kelly-Shannon MCP SaaS
 
-Status: implemented on branch `feat/decision-saas-kelly-shannon`. Core packages are Go standard library only and build with `CGO_ENABLED=0`.
+Status: implemented on branch `feat/decision-saas-kelly-shannon`. Core packages are Go standard library only and build with `CGO_ENABLED=0`. The PostgreSQL store, per-tenant rate limiting, daily quotas and usage metering are implemented (sections 4, 8).
 
 ## 1. Reconciliation with the live repositories
 
@@ -14,6 +14,7 @@ This spec was written after reading `README.md`, `PLAN.md`, `AGENTS.md`, `intern
 | IDs | `work_items.id UUID`; `vulnerabilities.cve_id TEXT` with a `CVE-YYYY-NNNN+` check. | `linked_work_id` is validated as UUID and `linked_cve_id` against the same CVE regex. The migration declares matching foreign keys. |
 | Existing Kelly | `internal/vulnerability/score.go` has a private `kellyFraction` (binary, capped at 0.25, no tail/ruin handling). | Left untouched. `internal/decision/kelly` is the general engine and uses the same 0.25 default for `f_max`. Switching the CVE valuation to the new package is a follow-up. |
 | Event trail | `backend_events` is append-only and keyed by work item. | `decision_events` follows the same principle but is tenant-scoped and hash-chained. |
+| Database driver | `go.mod` already carries `pgx/v5`; `internal/app/db.go` opens it as `sql.Open("pgx", ...)`. | The stores take a `*sql.DB`. Only `cmd/bountystash-decision-mcp` imports the driver, so core packages stay standard library only. |
 | Console | `bountystash-console` is a static, 14 KB-budget site. Its Cloudflare worker proxies only `/api/contact`, `/api/status` and `/api/work` to `cmd/console-api`. | Console views in section 7 are contracts. Surfacing them needs the worker allowlist extended to `/api/v1/decision/*`. That repository was not modified. |
 | Tenancy | The existing app has no tenant concept. | Tenancy is introduced only inside the decision plane (bearer token to tenant). |
 
@@ -21,21 +22,22 @@ This spec was written after reading `README.md`, `PLAN.md`, `AGENTS.md`, `intern
 
 ```
 agent / console ──► /mcp/decision (JSON-RPC 2.0)  ─┐
-                ──► /api/v1/decision/* (REST)      ├─► Engine ─► Ledger ─► Store (Mem | File | Postgres*)
+                ──► /api/v1/decision/* (REST)      ├─► Engine ─► Ledger ─► Store (Mem | File | Postgres)
 stdio client    ──► cmd/bountystash-decision-mcp  ─┘      │
                                    ┌──────────────────────┼───────────────────────┐
                               kelly (gate)        model (calibrator)       bandwidth (Shannon-Hartley)
 ```
 
-\* The PostgreSQL `Store` implementation is not written. The `Store` interface and SQL migration are ready for it.
+The ledger store is chosen at startup: in-memory, JSON-lines file (`-data`), or PostgreSQL (`-pg-dsn` / `DECISION_PG_DSN`). Usage metering follows the same choice.
 
 | Package | Role |
 |---|---|
 | `internal/decision/kelly` | Log-growth optimiser, no-ruin and CVaR caps, shrinkage, action gate. |
 | `internal/decision/model` | Beta-Binomial posterior, PAVA and temperature calibration, OOD inflation, policy compilation. |
 | `internal/decision/bandwidth` | `B`, `SNR`, `C`, water-filling, coordination-overhead guard. |
-| `internal/decision/workflow` | `Context`, hash-chained `Event`, `Store` (memory, JSON-lines file), `Ledger`. |
-| `internal/mcp/decision` | Engine (the six tools), JSON-RPC server, stdio, HTTP, REST, bearer auth. |
+| `internal/decision/workflow` | `Context`, hash-chained `Event`, `Store` (memory, JSON-lines file, PostgreSQL `PGStore`), `Ledger`. |
+| `internal/decision/pgfake` | Test-only in-process `database/sql` driver used to test the PostgreSQL stores without a server. |
+| `internal/mcp/decision` | Engine (the six tools), JSON-RPC server, stdio, HTTP, REST, bearer auth, `Limiter` (token bucket and daily quota), `MeterStore` (memory, file, PostgreSQL). |
 | `cmd/bountystash-decision-mcp` | Standalone binary. |
 
 State is event-sourced. The latest context, latest model, live telemetry, and latest verdict are all derived by replaying the tenant's ledger, so every answer is auditable.
@@ -115,13 +117,32 @@ Monotonic by construction: `B` falls with `ρ` and queue depth; `SNR` falls with
 - `decision_model_versions`: content-addressed models.
 - Row-level security (forced) on all three tables, keyed on `current_setting('app.tenant_id')`.
 
-**Not verified:** no PostgreSQL server was available in the build environment, so the migration has not been executed. Apply it to a scratch database before relying on it.
+### PostgreSQL store (`workflow.PGStore`)
+
+`PGStore` implements `Store` over `*sql.DB` and matches the tables above column for column.
+
+- **Tenant scoping.** Every statement filters on `tenant_id = $1`, and every transaction first runs `set_config('app.tenant_id', $1, true)`, so the forced row-level-security policies are a second barrier.
+- **Atomic chain append.** One transaction takes `pg_advisory_xact_lock(hashtextextended(tenant, 0))` (the same key the chain trigger uses), reads the head `(tenant_seq, hash)`, computes the next hash, inserts the event, and updates the projections. Concurrent appends for one tenant serialise, so the chain cannot fork. The lock is released on commit or rollback.
+- **Projections in the same transaction.** `context.snapshot` upserts `decision_contexts`; `model.built` inserts `decision_model_versions`. A failure in either rolls back the event.
+- **Foreign keys.** An unknown `linked_work_id` or `linked_cve_id` raises SQLSTATE 23503, which the store reports as `ErrInvalid` (HTTP 422).
+- **Exact bytes.** JSONB reorders keys and rewrites numbers, so the hash would not verify against `payload`. The migration therefore also stores the exact bytes in `payload_raw TEXT` with `CHECK (payload_raw::jsonb = payload)`; reads and hashes use `payload_raw`. `Event.At` is normalised to UTC, microsecond precision (the TIMESTAMPTZ resolution) before hashing. `0008` was amended in place for this; it had not been applied anywhere.
+- **Timeouts.** Each operation runs under a 15 s context by default.
+
+### Metering schema (`db/migrations/0009_decision_metering.sql`)
+
+- `decision_tenant_quotas(tenant_id PK, tier, rps, burst, daily_units, updated_at)`: tier plus optional overrides. NULL means the tier default.
+- `decision_usage_events(id, tenant_id, tier, operation, tool_name, vertical, status_code, cost_units, latency_ms, recorded_at)` with indexes on `(tenant_id, recorded_at DESC)` and `(tenant_id, operation, tool_name)`. UPDATE and DELETE are blocked by trigger, so retention needs a deliberate maintenance step.
+- Forced row-level security on both tables, keyed on `app.tenant_id`.
+
+**Verification status.** The Go tests exercise both stores through `pgfake`, which emulates RLS, the chain trigger, unique and foreign keys, and rollback. That checks the Go code's statements and ordering, not the SQL text. No PostgreSQL server was available when this was written, so migrations `0008` and `0009` and the real statements have not been run. `TestPGStoreLive` runs the full contract against a real server when `BOUNTYSTASH_TEST_PG_DSN` is set (it creates and drops a scratch schema and applies every file in `db/migrations`). Run it before relying on the PostgreSQL path.
 
 ## 5. MCP surface
 
 Transport: stdio (newline-delimited JSON) and Streamable HTTP at `POST /mcp/decision` (JSON responses; `GET` and `DELETE` return 405; notifications return 202). Protocol versions `2025-06-18`, `2025-03-26`, `2024-11-05`. Batches up to 50.
 
 Auth: `Authorization: Bearer <token>`. Tokens come from `BOUNTYSTASH_DECISION_TOKENS="tenant:token,..."` (min 16 bytes, stored as SHA-256, constant-time compared). With no tokens the HTTP server refuses to start. `Origin` is checked against `-allowed-origins`. Bodies are capped at 1 MiB. stdio takes the tenant from `-tenant`.
+
+Admission: after authentication, every request passes the tenant's rate limiter (section 8). Denials return HTTP 429 and, for `/mcp/decision`, a JSON-RPC error with code `-32029` and `data: {reason: "rate"|"quota", retry_after_seconds}`; the `id` is the request id for a single request and `null` for a batch.
 
 Errors: `-32700` parse, `-32600` invalid request, `-32601` unknown method, `-32602` invalid or non-finite input, unknown field, unknown tool, `-32002` resource not found. An unknown or other-tenant context in a tool call returns a normal result with `isError: true` and text `not found`, identical for both cases.
 
@@ -148,7 +169,7 @@ Example verdict result:
 
 ## 6. REST API (v1)
 
-All routes require the bearer token. Bodies are the tool argument objects above. Statuses: 200, 401, 403 (origin), 404 (missing or other tenant), 409 (version conflict), 413, 422 (invalid input).
+All routes require the bearer token. Bodies are the tool argument objects above. Statuses: 200, 401, 403 (origin), 404 (missing or other tenant), 409 (version conflict), 413, 422 (invalid input), 429 (rate limit or daily quota).
 
 | Method and path | Backing operation |
 |---|---|
@@ -165,6 +186,7 @@ All routes require the bearer token. Bodies are the tool argument objects above.
 | `GET /api/v1/decision/ui/risk-frontier?context_id=` | console view data |
 | `GET /api/v1/decision/ui/reliability-curve?context_id=` | console view data |
 | `GET /api/v1/decision/ui/capacity-heatmap` | console view data |
+| `GET /api/v1/decision/usage?recent=N` | tenant usage for the current UTC day (N in 0..200, default 20) |
 | `POST /mcp/decision` | JSON-RPC 2.0 |
 
 ## 7. Console UI contracts (`bountystash-console`, read-only reference)
@@ -180,23 +202,60 @@ The console is static HTML with a 14 KB budget, so each view should be a small p
 
 Required console change (out of scope here): add the `/api/v1/decision/` prefix to the worker's proxy allowlist and forward the bearer token. Pillar mapping: `work_queue` contexts link a `linked_work_id` from `POST /draft`; `cve_terminal` contexts link a CVE and can use `/api/vulnerabilities/{id}/valuation` output as evidence; `energy_ppa` contexts supply `outcomes[]` (PPA and weather-derivative scenarios); `eval_pipeline` contexts feed `outcome_record_feedback` telemetry.
 
-## 8. Packaging
+## 8. Tiers, rate limiting and metering
 
-| Tier | Contents | Limits (proposed, not enforced in code) |
-|---|---|---|
-| Developer | stdio and HTTP MCP, in-memory or file ledger, 1 tenant | 10k events |
-| Team | PostgreSQL ledger, 5 tenants, console views | 1M events, 60 req/min per token |
-| Enterprise | Row-level security, dedicated database, token rotation, export of ledger with chain proof | custom |
+### Tiers
 
-Rate limiting, billing and token rotation are not implemented.
+| Tier | Sustained rate | Burst | Daily quota (cost units, UTC day) |
+|---|---|---|---|
+| `sandbox` (default) | 1 request/s | 5 | 1,000 |
+| `desk` | 5 request/s | 30 | 50,000 |
+| `enterprise` | 50 request/s | 200 | 1,000,000 |
+
+A tenant's plan is resolved in this order: a row in `decision_tenant_quotas` (tier plus optional `rps`, `burst`, `daily_units` overrides), then `BOUNTYSTASH_DECISION_TIERS="tenant=tier,..."`, then `-default-tier`. Plans are cached for one minute.
+
+### Enforcement (`Limiter`)
+
+- **Token bucket per tenant.** Capacity is `burst`, refill is `rps`. One HTTP request takes one token. A JSON-RPC batch takes one token per item, capped at `burst`, so a large batch is limited by the daily quota rather than rejected forever.
+- **Daily quota per tenant.** Each call is charged cost units, checked before the bucket so a quota denial does not burn tokens. The day resets at 00:00 UTC.
+- **Costs.** `decision_model_build` 5, `subagent_delegate_plan` 3, `kelly_evaluate_decision` 2, every other tool 1, `resources/read` 1, REST reads 1, `usage` 0. Other MCP methods (`initialize`, `ping`, `tools/list`) cost 0 units but still take a bucket token. A cost-0 request is allowed after the quota is exhausted.
+- **Isolation and memory.** State is one entry per tenant. A tenant at its limit never affects another. Entries are bounded (10,000 by default); idle full buckets are evicted first, then the least recently seen.
+- **Restarts.** On first sight of a tenant each day the limiter reads the day's usage from the meter store, so quota survives a restart. Buckets restart full.
+- **Scope.** State is per process. With several replicas the effective rate is multiplied by the replica count.
+
+Denied requests return `429 Too Many Requests` with `Retry-After` (whole seconds), `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (Unix seconds). For a rate denial the headers describe the bucket; for a quota denial they describe the daily quota and `Reset` is the next UTC midnight. Allowed requests carry the bucket headers too. Unauthenticated requests are rejected before the limiter and create no state.
+
+### Metering (`MeterStore`)
+
+Every authenticated `tools/call` and `resources/read` over MCP, and every `/api/v1/decision/*` request, records a `UsageEvent` with `tenant_id`, `tier`, `operation`, `tool_name`, `vertical`, `status_code`, `cost_units`, `latency_ms`, `recorded_at`.
+
+- `operation` is `mcp:tools/call`, `mcp:resources/read`, or `rest:<name>`. `vertical` comes from the call's `product_vertical` argument or the referenced context.
+- `status_code` for MCP calls maps the JSON-RPC result to the equivalent HTTP status (invalid params 422, not found 404, success 200).
+- A batch records one event per call; `latency_ms` is the whole request's duration.
+- 429 responses are not stored, so a flood cannot grow the table. A metering failure is logged and never fails the request.
+- Implementations: memory (capped at 100,000 events per tenant, so totals are exact only below that), JSON-lines file (`<data>.usage` or `-usage-data`), PostgreSQL.
+
+`GET /api/v1/decision/usage` returns, for the authenticated tenant:
+
+```json
+{"tenant_id":"acme","tier":"desk","limits":{"rps":5,"burst":30,"daily_units":50000},
+ "period":{"from":"...T00:00:00Z","to":"...T00:00:00Z"},
+ "totals":{"calls":9,"cost_units":12},
+ "by_operation":[{"operation":"mcp:tools/call","tool_name":"kelly_evaluate_decision","calls":1,"cost_units":2,"errors":1}],
+ "daily_quota":{"limit":50000,"used":12,"remaining":49988,"resets_at":"...T00:00:00Z"},
+ "recent":[{"tenant_id":"acme","tier":"desk","operation":"rest:usage","tool_name":"","vertical":"","status_code":200,"cost_units":0,"latency_ms":1,"recorded_at":"..."}]}
+```
+
+Billing, invoicing and token rotation are not implemented.
 
 ## 9. Rollout
 
-1. This branch: engine, tools, REST, file ledger, migration, tests.
-2. PostgreSQL `Store` (pgx, with `SET LOCAL app.tenant_id`) and migration test against a real server.
-3. Mount `/api/v1/decision` in `internal/app/routes.go` behind the same token auth, and extend the console worker allowlist.
-4. Replace `vulnerability.kellyFraction` with `kelly.Evaluate` and add a Student-t tail option to the model builder.
-5. Rate limits, token rotation, tier enforcement.
+1. Done: engine, tools, REST, file ledger, `0008` migration, tests.
+2. Done: PostgreSQL ledger store, `0009` metering migration, rate limiting, quotas, usage endpoint, `-pg-dsn`.
+3. Next: run `TestPGStoreLive` and both migrations against a real PostgreSQL server (this was not possible here).
+4. Mount `/api/v1/decision` in `internal/app/routes.go` behind the same token auth, and extend the console worker allowlist.
+5. Replace `vulnerability.kellyFraction` with `kelly.Evaluate` and add a Student-t tail option to the model builder.
+6. Shared rate-limit state across replicas, token rotation, billing.
 
 ## 10. Verification
 
@@ -205,3 +264,6 @@ Tests (all in `go test -race -count=1 ./...`):
 - Model: posterior, PAVA monotonicity and Brier/ECE improvement, temperature fallback, OOD and small-n inflation, empirical table validity, 100-run byte-identical policy and input-order invariance.
 - Bandwidth: formula, monotonicity, water-filling oracle, local/delegate/infeasible modes, noisy fan-out rejected, fan-out capped by cross-talk, budget monotonicity, 100-run determinism with shuffled candidates.
 - MCP: protocol errors, batches, cross-tenant reads and writes, `tenant_id` argument spoofing, 1e999 and negative odds, zero-bankroll, escalation blocks spend, optimistic versioning, 100-run determinism of the full ledger hash, stdio, HTTP auth/origin/size, REST isolation.
+- PostgreSQL store (through `pgfake`): contract parity with the memory and file stores, every statement tenant-scoped, RLS emulation, rollback on SQL error and foreign-key failure, bad-input rejection, 12 concurrent writers across two tenants producing single unforked chains.
+- Limiter: bucket burst and refill math with an injected clock, Retry-After rounding, batch charging, daily quota and UTC rollover, quota denial not burning tokens, tenant isolation, bounded memory, restart seeding, plan precedence, exact concurrency (20 goroutines admit exactly `burst` calls).
+- Metering and HTTP: 429 headers and JSON-RPC error shape, quota 429 over MCP and REST, per-operation totals and daily remaining on `/usage`, tenant-scoped usage, 429 not stored, file persistence and quota surviving a restart, metering failure not failing a request, backwards compatibility with no limiter or meter.
