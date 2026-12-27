@@ -134,6 +134,14 @@ func (h *HTTP) Handler() http.Handler {
 		return h.metered("rest:"+op, 1, fn)
 	}
 	mux.HandleFunc("POST "+v1+"/contexts", tool("workflow_context_sculpt"))
+	mux.HandleFunc("GET "+v1+"/contexts", read("contexts.list", func(w http.ResponseWriter, r *http.Request, t string) {
+		vertical := r.URL.Query().Get("vertical")
+		infoOf(r).vertical = vertical
+		h.write(w, func() (any, error) {
+			list, err := h.Server.Engine.Contexts(t, vertical)
+			return map[string]any{"contexts": list}, err
+		})
+	}))
 	mux.HandleFunc("GET "+v1+"/contexts/{id}", read("contexts.get", func(w http.ResponseWriter, r *http.Request, t string) {
 		setContext(r, r.PathValue("id"))
 		h.write(w, func() (any, error) { return h.Server.Engine.Context(t, r.PathValue("id")) })
@@ -155,7 +163,7 @@ func (h *HTTP) Handler() http.Handler {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 		setContext(r, r.URL.Query().Get("context_id"))
 		h.write(w, func() (any, error) {
-			evs, err := h.Server.Engine.LedgerPage(t, r.URL.Query().Get("context_id"), after, limit)
+			evs, err := h.Server.Engine.LedgerPageFiltered(t, r.URL.Query().Get("context_id"), r.URL.Query().Get("vertical"), after, limit)
 			return map[string]any{"events": evs}, err
 		})
 	}))
@@ -168,10 +176,7 @@ func (h *HTTP) Handler() http.Handler {
 		h.write(w, func() (any, error) { return h.Server.Engine.ReliabilityCurve(t, r.URL.Query().Get("context_id")) })
 	}))
 	mux.HandleFunc("GET "+v1+"/ui/capacity-heatmap", read("ui.capacity-heatmap", func(w http.ResponseWriter, r *http.Request, t string) {
-		h.write(w, func() (any, error) {
-			rows, err := h.Server.Engine.Capacity(t)
-			return map[string]any{"cells": rows}, err
-		})
+		h.write(w, func() (any, error) { return h.Server.Engine.CapacityHeatmap(t) })
 	}))
 	// Usage is free (cost 0) so a throttled tenant can always see why.
 	mux.HandleFunc("GET "+v1+"/usage", h.metered("rest:usage", 0, h.usage))

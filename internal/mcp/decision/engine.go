@@ -652,6 +652,28 @@ type DelegateResult struct {
 	KellyBudgetUSD float64        `json:"kelly_budget_usd"`
 	EffectiveUSD   float64        `json:"effective_budget_usd"`
 	Plan           bandwidth.Plan `json:"plan"`
+	// TaskClass and AgentSnapshots were added for the console feeds. Events
+	// recorded before they existed lack both and still decode.
+	TaskClass      string          `json:"task_class,omitempty"`
+	AgentSnapshots []AgentSnapshot `json:"agent_snapshots,omitempty"`
+}
+
+// AgentSnapshot is the channel state of one agent as seen by a delegation plan.
+type AgentSnapshot struct {
+	AgentID    string  `json:"agent_id"`
+	Tier       string  `json:"tier,omitempty"`
+	RTok       float64 `json:"r_tok"`
+	WEff       float64 `json:"w_eff"`
+	Rho        float64 `json:"rho_ctx"`
+	QueueDepth int     `json:"queue_depth"`
+	B          float64 `json:"bandwidth_tok_per_s"`
+	C          float64 `json:"capacity_bits_per_s"`
+}
+
+func snapshotOf(a bandwidth.Agent, tSLA float64) AgentSnapshot {
+	b := bandwidth.B(a, tSLA)
+	return AgentSnapshot{AgentID: a.ID, Tier: a.Tier, RTok: a.RTok, WEff: a.WEff, Rho: a.Rho, QueueDepth: a.QueueDepth,
+		B: round9(b), C: round9(bandwidth.Capacity(b, bandwidth.SNR(a.Telemetry)))}
 }
 
 func (e *Engine) delegate(tenant string, raw json.RawMessage) (any, error) {
@@ -701,7 +723,11 @@ func (e *Engine) delegate(tenant string, raw json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	res := DelegateResult{KellyDecision: last.Decision, KellyBudgetUSD: last.ApprovedBudgetUSD, EffectiveUSD: budget, Plan: plan}
+	res := DelegateResult{KellyDecision: last.Decision, KellyBudgetUSD: last.ApprovedBudgetUSD, EffectiveUSD: budget, Plan: plan,
+		TaskClass: a.TaskClass, AgentSnapshots: []AgentSnapshot{snapshotOf(req.Self, req.TSLA)}}
+	for _, c := range req.Candidates {
+		res.AgentSnapshots = append(res.AgentSnapshots, snapshotOf(c, req.TSLA))
+	}
 	if _, err := e.L.Record(tenant, a.ContextID, workflow.EvPlan, res); err != nil {
 		return nil, err
 	}
@@ -717,6 +743,18 @@ type CapacityRow struct {
 	Telemetry          bandwidth.Telemetry `json:"telemetry"`
 	SNR                float64             `json:"snr"`
 	SpectralEfficiency float64             `json:"bits_per_token"` // log2(1+SNR): capacity per token/sec of bandwidth
+
+	// Channel and allocation fields come from recorded delegation plans. They
+	// are pointers so a cell with telemetry only serialises exactly as before.
+	Tier                   string   `json:"tier,omitempty"`
+	BandwidthTokPerS       *float64 `json:"bandwidth_tok_per_s,omitempty"`
+	CapacityBitsPerS       *float64 `json:"capacity_bits_per_s,omitempty"`
+	RhoCtx                 *float64 `json:"rho_ctx,omitempty"`
+	QueueDepth             *int     `json:"queue_depth,omitempty"`
+	AllocationEffort       *float64 `json:"allocation_effort,omitempty"`
+	AllocationShareBits    *float64 `json:"allocation_share_bits,omitempty"`
+	AllocationRateBitsPerS *float64 `json:"allocation_rate_bits_per_s,omitempty"`
+	AllocationCostUSD      *float64 `json:"allocation_cost_usd,omitempty"`
 }
 
 // Capacity returns the tenant's live telemetry table, sorted.
@@ -728,7 +766,7 @@ func (e *Engine) Capacity(tenant string) ([]CapacityRow, error) {
 	rows := []CapacityRow{}
 	for k, t := range live {
 		s := bandwidth.SNR(t)
-		rows = append(rows, CapacityRow{k.Agent, k.Class, t, round9(s), round9(math.Log2(1 + s))})
+		rows = append(rows, CapacityRow{AgentID: k.Agent, TaskClass: k.Class, Telemetry: t, SNR: round9(s), SpectralEfficiency: round9(math.Log2(1 + s))})
 	}
 	sort.Slice(rows, func(i, j int) bool {
 		if rows[i].AgentID != rows[j].AgentID {
@@ -780,59 +818,4 @@ func (e *Engine) ContextIDs(tenant string) ([]string, error) {
 	}
 	sort.Strings(ids)
 	return ids, nil
-}
-
-// Ledger returns audit events for a context after a tenant_seq cursor.
-func (e *Engine) LedgerPage(tenant, ctxID string, after int64, limit int) ([]workflow.Event, error) {
-	if ctxID != "" {
-		if _, err := e.L.GetContext(tenant, ctxID); err != nil {
-			return nil, classify(err)
-		}
-	}
-	evs, err := e.L.Store.Events(tenant, ctxID)
-	if err != nil {
-		return nil, err
-	}
-	if limit <= 0 || limit > 500 {
-		limit = 100
-	}
-	out := []workflow.Event{}
-	for _, ev := range evs {
-		if ev.TenantSeq > after && len(out) < limit {
-			out = append(out, ev)
-		}
-	}
-	return out, nil
-}
-
-// RiskFrontier returns the curve for the latest verdict of a context.
-func (e *Engine) RiskFrontier(tenant, ctxID string) (map[string]any, error) {
-	if _, err := e.L.GetContext(tenant, ctxID); err != nil {
-		return nil, classify(err)
-	}
-	vs, _, err := workflow.Replay[VerdictRecord](e.L, tenant, ctxID, workflow.EvVerdict)
-	if err != nil {
-		return nil, err
-	}
-	if len(vs) == 0 {
-		return nil, fmt.Errorf("%w: no verdict for context", ErrNotFound)
-	}
-	v := vs[len(vs)-1]
-	pts, err := kelly.Frontier(v.Outcomes, v.Params, 40)
-	if err != nil {
-		return nil, classify(err)
-	}
-	return map[string]any{"points": pts, "raw_kelly": v.Verdict.RawKelly, "adjusted_kelly": v.Verdict.AdjustedKelly,
-		"d_max": v.Params.DMax, "f_max": v.Params.FMax, "decision": v.Verdict.Decision}, nil
-}
-
-// ReliabilityCurve returns reliability bins of the latest model.
-func (e *Engine) ReliabilityCurve(tenant, ctxID string) (map[string]any, error) {
-	v, err := e.LatestModel(tenant, ctxID)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"method": v.Policy.Calibrator.Method, "bins": v.Metrics.Bins, "ece_raw": v.Metrics.ECERaw,
-		"ece_calibrated": v.Metrics.ECECal, "brier_raw": v.Metrics.BrierRaw, "brier_calibrated": v.Metrics.BrierCal,
-		"n": v.Metrics.N, "model_digest": v.Digest}, nil
 }

@@ -298,3 +298,55 @@ func TestLoadConfigReadsDecisionEnv(t *testing.T) {
 		t.Fatal("blank tokens must disable the plane")
 	}
 }
+
+func TestMainServerServesContextsListAndEnrichedFeeds(t *testing.T) {
+	h := newTestRouter(t, DecisionConfig{Tokens: "alice:" + tokA, DefaultTier: "enterprise"})
+	post := func(path, body string) *httptest.ResponseRecorder { return do(h, "POST", path, tokA, body, nil) }
+	if w := post("/api/v1/decision/contexts", `{"context_id":"c1","product_vertical":"energy_ppa","bankroll_usd":1000}`); w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	post("/api/v1/decision/contexts", `{"context_id":"c2","product_vertical":"cve_terminal","bankroll_usd":50}`)
+	if w := post("/api/v1/decision/kelly/evaluate", `{"context_id":"c1","outcomes":[{"p":0.7,"r":1},{"p":0.3,"r":-0.5}],"sigma_p2":0}`); w.Code != 200 {
+		t.Fatalf("evaluate: %d %s", w.Code, w.Body)
+	}
+	if w := post("/api/v1/decision/models/build", `{"context_id":"c1","traces":[{"score":0.6,"label":true},{"score":0.4,"label":false}]}`); w.Code != 200 {
+		t.Fatalf("build: %d %s", w.Code, w.Body)
+	}
+
+	list := do(h, "GET", "/api/v1/decision/contexts", tokA, "", nil)
+	if list.Code != 200 || !strings.Contains(list.Body.String(), `"id":"c1"`) || strings.Index(list.Body.String(), `"id":"c1"`) > strings.Index(list.Body.String(), `"id":"c2"`) ||
+		!strings.Contains(list.Body.String(), `"has_verdict":true`) || !strings.Contains(list.Body.String(), `"has_model":true`) {
+		t.Fatalf("list: %d %s", list.Code, list.Body)
+	}
+	if w := do(h, "GET", "/api/v1/decision/contexts?vertical=cve_terminal", tokA, "", nil); !strings.Contains(w.Body.String(), `"id":"c2"`) || strings.Contains(w.Body.String(), `"id":"c1"`) {
+		t.Fatalf("filter: %s", w.Body)
+	}
+	if w := do(h, "GET", "/api/v1/decision/contexts?vertical=nope", tokA, "", nil); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid vertical: %d", w.Code)
+	}
+	if w := do(h, "GET", "/api/v1/decision/contexts", "", "", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("list without token: %d", w.Code)
+	}
+	if w := do(h, "GET", "/api/v1/decision/ledger?vertical=energy_ppa", tokA, "", nil); w.Code != 200 || strings.Contains(w.Body.String(), `"context_id":"c2"`) {
+		t.Fatalf("ledger filter: %d %s", w.Code, w.Body)
+	}
+	for path, keys := range map[string][]string{
+		"/api/v1/decision/ui/risk-frontier?context_id=c1":     {`"points"`, `"raw_kelly"`, `"ruin_barrier":1.9`, `"approved_budget_usd"`, `"product_vertical":"energy_ppa"`, `"rationale_hash"`},
+		"/api/v1/decision/ui/reliability-curve?context_id=c1": {`"bins"`, `"model_digest"`, `"sigma_p2"`, `"ood_active"`, `"trace_count":2`, `"kind":"beta_binomial"`},
+		"/api/v1/decision/ui/capacity-heatmap":                {`"cells":[]`},
+	} {
+		w := do(h, "GET", path, tokA, "", nil)
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		for _, k := range keys {
+			if !strings.Contains(w.Body.String(), k) {
+				t.Errorf("%s missing %s in %s", path, k, w.Body)
+			}
+		}
+	}
+	// Non-decision routes are still untouched.
+	if w := do(h, "GET", "/healthz", "", "", nil); w.Code != 200 || w.Body.String() != "ok" {
+		t.Fatalf("healthz: %d", w.Code)
+	}
+}

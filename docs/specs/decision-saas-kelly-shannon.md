@@ -181,6 +181,7 @@ All routes require the bearer token. Bodies are the tool argument objects above.
 | Method and path | Backing operation |
 |---|---|
 | `POST /api/v1/decision/contexts` | `workflow_context_sculpt` |
+| `GET /api/v1/decision/contexts?vertical=` | list the tenant's contexts (section 7) |
 | `GET /api/v1/decision/contexts/{id}` | snapshot |
 | `POST /api/v1/decision/models/build` | `decision_model_build` |
 | `GET /api/v1/decision/models/{id}/latest` | latest model |
@@ -189,7 +190,7 @@ All routes require the bearer token. Bodies are the tool argument objects above.
 | `POST /api/v1/decision/agents/delegate-plan` | `subagent_delegate_plan` |
 | `GET /api/v1/decision/agents/capacity` | live SNR table |
 | `POST /api/v1/decision/outcomes` | `outcome_record_feedback` |
-| `GET /api/v1/decision/ledger?context_id=&after=&limit=` | audit events |
+| `GET /api/v1/decision/ledger?context_id=&vertical=&after=&limit=` | audit events |
 | `GET /api/v1/decision/ui/risk-frontier?context_id=` | console view data |
 | `GET /api/v1/decision/ui/reliability-curve?context_id=` | console view data |
 | `GET /api/v1/decision/ui/capacity-heatmap` | console view data |
@@ -218,16 +219,73 @@ The `memory` store loses data on restart and the `file` store is for a single pr
 
 ## 7. Console UI contracts (`bountystash-console`, read-only reference)
 
-The console is static HTML with a 14 KB budget, so each view should be a small progressive enhancement that fetches one JSON document.
+The console is static HTML with a 14 KB budget, so each view should be a small progressive enhancement that fetches one JSON document. The feeds below carry everything a view needs, so the console never reconstructs state from raw ledger events. All routes are tenant scoped, authenticated, rate limited and metered as reads (cost 1). Every field added after the first release is additive; the original keys keep their names, types and status codes.
 
-| View | Endpoint | Shape |
-|---|---|---|
-| Risk Frontier | `ui/risk-frontier` | `{points:[{f, expected_log_growth, cvar}], raw_kelly, adjusted_kelly, d_max, f_max, decision}`. Plot growth against `f`, mark `adjusted_kelly`, shade `cvar > d_max`. 41 points. |
-| Calibration Reliability Curve | `ui/reliability-curve` | `{method, bins:[{lo,hi,n,mean_pred,observed}], ece_raw, ece_calibrated, brier_raw, brier_calibrated, n, model_digest}`. Plot `mean_pred` against `observed` with the diagonal. |
-| Shannon-Hartley Capacity Heatmap | `ui/capacity-heatmap` | `{cells:[{agent_id, task_class, snr, bits_per_token, telemetry}]}`. Rows are agents, columns are task classes, colour is `bits_per_token = log2(1+SNR)`. Multiply by `B_i` client-side for bits/sec. |
-| Decision Audit Ledger | `ledger` | `{events:[{tenant_seq, context_id, kind, at, payload, prev_hash, hash}]}`. Page with `after`. A client can recompute each hash to verify the chain. |
+`vertical` (on the list and ledger routes) must be one of `work_queue`, `cve_terminal`, `energy_ppa`, `eval_pipeline`; anything else returns 422. An empty `vertical=` means no filter.
 
-Required console change (out of scope here): add the `/api/v1/decision/` prefix to the worker's proxy allowlist and forward the bearer token. Pillar mapping: `work_queue` contexts link a `linked_work_id` from `POST /draft`; `cve_terminal` contexts link a CVE and can use `/api/vulnerabilities/{id}/valuation` output as evidence; `energy_ppa` contexts supply `outcomes[]` (PPA and weather-derivative scenarios); `eval_pipeline` contexts feed `outcome_record_feedback` telemetry.
+### Context list: `GET /api/v1/decision/contexts[?vertical=]`
+
+Metered as `rest:contexts.list`. Sorted by `id`; `{"contexts":[]}` when the tenant has none.
+
+```json
+{"contexts":[{"id":"c1","product_vertical":"energy_ppa","bankroll_usd":10000,"version":2,"content_sha256":"<64 hex>",
+  "linked_work_id":"<uuid, omitted if empty>","linked_cve_id":"<CVE id, omitted if empty>",
+  "has_model":true,"model_digest":"<omitted if no model>","has_verdict":true,"latest_decision":"HEDGE (omitted if no verdict)",
+  "updated_at":"2025-01-01T00:00:00Z"}]}
+```
+
+`updated_at` is the timestamp of the latest ledger event of any kind for that context. `GET /ledger?vertical=` keeps only events whose context currently has that vertical (latest snapshot), and keeps the meaning of `context_id`, `after` and `limit`.
+
+### Risk Frontier: `GET /ui/risk-frontier?context_id=`
+
+Built from the latest `kelly.verdict` event and the context. 404 if the context or a verdict is missing.
+
+| Field | Meaning |
+|---|---|
+| `points[]` (`f`, `expected_log_growth`, `cvar`), `raw_kelly`, `adjusted_kelly`, `d_max`, `f_max`, `decision` | original contract, 41 points |
+| `context_id`, `product_vertical`, `model_digest` (omitted without a model) | identity |
+| `optimal_kelly`, `shrink_factor`, `expected_log_growth`, `cvar95` | gate internals |
+| `approved_budget_usd`, `approved_token_budget`, `bankroll_usd`, `human_approval_usd` | budget; `bankroll_usd` is the bankroll the verdict used |
+| `binding_constraint` | which cap or rule decided the result |
+| `eps_ruin`, `ruin_margin`, `ruin_barrier` | `ruin_barrier = (1 - eps_ruin) / abs(r_min)`, the largest stake before the no-ruin floor; the key is omitted when no outcome loses |
+| `skewness`, `excess_kurtosis`, `rationale_hash` | shrinkage inputs and audit hash |
+
+Plot growth against `f`, mark `adjusted_kelly`, draw vertical rules at `f_max` and `ruin_barrier`, and shade where `cvar > d_max`.
+
+### Calibration Reliability Curve: `GET /ui/reliability-curve?context_id=`
+
+Built from the latest model. 404 if there is no model.
+
+| Field | Meaning |
+|---|---|
+| `method`, `bins[]` (`lo`, `hi`, `n`, `mean_pred`, `observed`), `ece_raw`, `ece_calibrated`, `brier_raw`, `brier_calibrated`, `n`, `model_digest` | original contract |
+| `context_id`, `product_vertical`, `kind` | identity; `kind` is `beta_binomial` or `empirical_weighted` |
+| `sigma_p2` | epistemic variance fed to the Kelly shrinkage |
+| `ood_active`, `ood_distance`, `ood_threshold`, `n_min` | OOD inflation state: active when the sample count is below `n_min` or the distance exceeds the threshold |
+| `base_rate`, `posterior_mean`, `trace_count` | Beta-Binomial posterior and sample size |
+
+### Shannon-Hartley Capacity Heatmap: `GET /ui/capacity-heatmap`
+
+```json
+{"cells":[{"agent_id":"fast","task_class":"triage","telemetry":{...},"snr":16.2,"bits_per_token":4.1,
+  "tier":"t1","bandwidth_tok_per_s":80,"capacity_bits_per_s":328,"rho_ctx":0.2,"queue_depth":2,
+  "allocation_effort":20,"allocation_share_bits":3000,"allocation_rate_bits_per_s":400,"allocation_cost_usd":10}],
+ "latest_plan":{"context_id":"c1","task_class":"triage","at":"...","kelly_decision":"HEDGE","kelly_budget_usd":1000,
+  "effective_budget_usd":1000,"mode":"DELEGATE","reason":"...","c_req_bits_per_s":50,"c_self_bits_per_s":9,"fanout":2,
+  "gross_capacity_bits_per_s":900,"coordination_loss_bits_per_s":3,"net_capacity_bits_per_s":897,"total_cost_usd":10,
+  "coord_guard":"ACCEPT","allocations":[{"agent_id":"fast","effort":20,"cost_usd":10,"rate_bits_per_s":400,"share_bits":3000}]}}
+```
+
+- A cell exists for every `(agent_id, task_class)` with telemetry. `snr` and `bits_per_token` come from live telemetry. Rows are sorted by agent, then class. Multiply `bits_per_token` by `B` for bits/sec.
+- The channel fields (`tier`, `bandwidth_tok_per_s` = `B_i`, `capacity_bits_per_s` = `C_{i,k}` at the plan's `t_sla`, `rho_ctx`, `queue_depth`) come from the agent snapshots stored in the latest delegation plan for the same class, otherwise the latest plan that included that agent. The `allocation_*` fields come from the same rule over plan allocations. A later LOCAL plan has no allocations, so a cell keeps its last allocation. These fields are omitted while unobserved, so a telemetry-only cell is unchanged.
+- `latest_plan` is the tenant's most recent plan (omitted if none). `coord_guard` is `ACCEPT` when `mode` is `DELEGATE` and `net_capacity_bits_per_s >= c_req_bits_per_s`, `LOCAL` when `mode` is `LOCAL`, otherwise `REJECT` (overhead or budget made delegation unworkable). `allocations` is `[]` when nothing was delegated.
+- Plan events gained `task_class` and `agent_snapshots` (the orchestrator first, then each candidate: `agent_id`, `tier`, `r_tok`, `w_eff`, `rho_ctx`, `queue_depth`, `bandwidth_tok_per_s`, `capacity_bits_per_s`), both `omitempty`. Plans recorded earlier still replay: they appear in `latest_plan` without `task_class`, and contribute allocations to cells through the agent-level fallback but no channel metrics.
+
+### Decision Audit Ledger: `GET /ledger`
+
+`{events:[{tenant_seq, context_id, kind, at, payload, prev_hash, hash}]}`. Page with `after`. A client can recompute each hash to verify the chain.
+
+Pillar mapping: `work_queue` contexts link a `linked_work_id` from `POST /draft`; `cve_terminal` contexts link a CVE and can use `/api/vulnerabilities/{id}/valuation` output as evidence; `energy_ppa` contexts supply `outcomes[]` (PPA and weather-derivative scenarios); `eval_pipeline` contexts feed `outcome_record_feedback` telemetry. The console worker's proxy allowlist still needs `/api/v1/decision/*` before these views can call the API.
 
 ## 8. Tiers, rate limiting and metering
 
@@ -298,3 +356,4 @@ Tests (all in `go test -race -count=1 ./...`):
 - Main server (`internal/app`): decision plane disabled without tokens (404), invalid settings fail startup, 401/403/413/429 behaviour on the mounted routes, tier overrides, usage endpoint, file and PostgreSQL store selection, `LoadConfig` environment parsing, and unchanged status and body for existing routes with and without the plane.
 - Standalone command: flag and environment precedence, `-pg-dsn` exclusion with `-data`/`-usage-data`, validation before any store opens, memory and file wiring (including restart persistence and corrupt-ledger refusal), PostgreSQL wiring through `pgfake`, stdio `initialize` and `tools/list` over pipes, HTTP serve and graceful shutdown.
 - CVE valuation: parity with the previous Kelly formula over a grid, agreement with `kelly.Optimize`, edge cases (no edge, extreme payoffs, NaN and Inf), and a source check that no private Kelly arithmetic remains.
+- Console feeds: context list (empty, sorted, vertical filter, 422, tenant isolation, model and verdict flags, metering and rate limiting), ledger `vertical` filter with `context_id`, `after` and `limit`, every added field on the three UI feeds, telemetry-only versus post-plan heatmap states, `ACCEPT`/`LOCAL`/`REJECT` guard, class-specific and agent-fallback channel metrics, replay of plan events written before `task_class` and `agent_snapshots` existed, and the same payloads through the main web server.
