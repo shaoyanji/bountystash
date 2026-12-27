@@ -19,14 +19,24 @@ tasks:
   check:go:
     desc: "[gate] vet, build and test through the Nix dev shell"
     cmds:
-      - nix develop --command bash -c 'unset GOROOT; GOTOOLCHAIN=local go vet ./... && GOTOOLCHAIN=local go build ./... && GOTOOLCHAIN=local go test -count=1 ./...'
+      - nix develop --command bash -c 'unset GOROOT; GOTOOLCHAIN=local go vet ./... && GOTOOLCHAIN=local go build ./... && GOTOOLCHAIN=local go test -race -count=1 ./...'
 
   check:nix:
-    desc: "[gate] build both Nix packages and check the flake"
+    desc: "[gate] build every Nix package and check the flake"
     cmds:
       - nix build .#default -L
-      - nix build .#tui -L
+      - nix build .#console-api -L
+      - nix build .#cve-sync -L
+      - nix build .#bountystash-tui -L
       - nix flake check
+
+  check:nix:aarch64:
+    desc: "[gate] evaluate every aarch64-linux (delphi) package without building it"
+    cmds:
+      - nix eval --raw .#packages.aarch64-linux.web.drvPath
+      - nix eval --raw .#packages.aarch64-linux.console-api.drvPath
+      - nix eval --raw .#packages.aarch64-linux.cve-sync.drvPath
+      - nix eval --raw .#packages.aarch64-linux.bountystash-tui.drvPath
 
   check:all:
     desc: "[gate] every check this repo has: Go, then Nix"
@@ -72,12 +82,24 @@ tasks:
         nix develop --command bash -c "unset GOROOT; GOTOOLCHAIN=local go build -ldflags '-X github.com/shaoyanji/bountystash/internal/version.Version=$version -X github.com/shaoyanji/bountystash/internal/version.Commit=$commit -X github.com/shaoyanji/bountystash/internal/version.Date=$built_at' -o ./bin/console-api ./cmd/console-api"
         echo "built ./bin/console-api $version ($commit)"
 
+  build:cve-sync:
+    desc: Build the CVE feed sync into ./bin/cve-sync
+    cmds:
+      - |
+        set -eu
+        version=$(cat VERSION)
+        commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+        built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        nix develop --command bash -c "unset GOROOT; GOTOOLCHAIN=local go build -ldflags '-X github.com/shaoyanji/bountystash/internal/version.Version=$version -X github.com/shaoyanji/bountystash/internal/version.Commit=$commit -X github.com/shaoyanji/bountystash/internal/version.Date=$built_at' -o ./bin/cve-sync ./cmd/cve-sync"
+        echo "built ./bin/cve-sync $version ($commit)"
+
   build:all:
     desc: Build every binary with version metadata
     cmds:
       - task: build:web
       - task: build:tui
       - task: build:console
+      - task: build:cve-sync
 
   # --- Version --------------------------------------------------------------
 
@@ -149,7 +171,7 @@ tasks:
   test:
     desc: Run all tests with coverage
     cmds:
-      - go test -count=1 -cover ./...
+      - go test -race -count=1 -cover ./...
 
   test:short:
     desc: Run tests without coverage (faster)
@@ -170,6 +192,18 @@ tasks:
     desc: Build all packages
     cmds:
       - go build ./...
+
+  build:arm64:
+    desc: Cross-compile all four static binaries for linux/arm64 (delphi) into ./bin/arm64
+    env:
+      CGO_ENABLED: "0"
+      GOOS: linux
+      GOARCH: arm64
+    cmds:
+      - go build -trimpath -o ./bin/arm64/web ./cmd/web
+      - go build -trimpath -o ./bin/arm64/console-api ./cmd/console-api
+      - go build -trimpath -o ./bin/arm64/cve-sync ./cmd/cve-sync
+      - go build -trimpath -o ./bin/arm64/bountystash-tui ./cmd/bountystash-tui
 
   cyclo:
     desc: Check cyclomatic complexity (threshold={{.GOCYCLO_THRESHOLD}})

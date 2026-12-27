@@ -24,11 +24,28 @@ jobs:
       - name: Go vet
         run: go vet ./...
 
-      - name: Go test
-        run: go test ./...
+      - name: Go test (race)
+        run: go test -race -count=1 ./...
 
       - name: Go build
         run: go build ./...
+
+      - name: Build all four binaries
+        run: |
+          mkdir -p bin
+          for cmd in web console-api cve-sync bountystash-tui; do
+            CGO_ENABLED=0 go build -trimpath -o "bin/$cmd" "./cmd/$cmd"
+          done
+
+      - name: Cross-compile linux/arm64 (delphi)
+        run: |
+          mkdir -p bin/arm64
+          for cmd in web console-api cve-sync bountystash-tui; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o "bin/arm64/$cmd" "./cmd/$cmd"
+          done
+
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
 
       - name: Install gocyclo
         run: go install github.com/fzipp/gocyclo/cmd/gocyclo@latest
@@ -44,11 +61,19 @@ jobs:
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@v18
 
-      - name: Nix build default package
-        run: nix build .#default
+      - name: Nix build packages
+        run: |
+          nix build .#web
+          nix build .#console-api
+          nix build .#cve-sync
+          nix build .#bountystash-tui
 
-      - name: Nix build TUI package
-        run: nix build .#tui
+      - name: Evaluate aarch64-linux packages (delphi)
+        run: |
+          for pkg in web console-api cve-sync bountystash-tui; do
+            nix eval --raw ".#packages.aarch64-linux.$pkg.drvPath"
+            echo
+          done
 
       - name: Nix flake check
         run: nix flake check

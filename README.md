@@ -363,8 +363,8 @@ nix develop --command bash -c 'unset GOROOT; GOTOOLCHAIN=local go test ./...'
 nix develop --command bash -c 'unset GOROOT; GOTOOLCHAIN=local go build ./...'
 
 # Nix checks
-nix build .#default
-nix build .#tui
+nix build .#web .#console-api .#cve-sync .#bountystash-tui   # `.#tui` and `.#default` are aliases
+nix eval --raw .#packages.aarch64-linux.web.drvPath          # delphi: evaluate without building
 nix flake check
 
 # Build with version
@@ -373,6 +373,14 @@ DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 COMMIT=$(git rev-parse --short HEAD)
 nix develop --command bash -c 'unset GOROOT; GOTOOLCHAIN=local go build -ldflags "-X github.com/shaoyanji/bountystash/internal/version.Version=$VERSION -X github.com/shaoyanji/bountystash/internal/version.Commit=$COMMIT -X github.com/shaoyanji/bountystash/internal/version.Date=$DATE" -o ./bin/web ./cmd/web'
 ```
+
+### Packages and targets
+
+`flake.nix` exposes the same four static (`CGO_ENABLED=0`) packages for `x86_64-linux` and `aarch64-linux`: `web` (also `default`), `console-api`, `cve-sync` and `bountystash-tui` (also `tui`), plus `all` joining them. `task build:arm64` cross-compiles the four binaries for linux/arm64 without Nix.
+
+### Migrations
+
+Apply in numeric order on a fresh database: `0001_init`, `0002_backend_events`, `0003_search`, `0004_console`, `0005_vulnerability_intelligence`, `0006_repair_work_search_vector`, `0007_vulnerability_risk_projection`. `0006` rebuilds `search_vector` so databases that applied an earlier `0003` converge, and indexes both lowercase and legacy PascalCase packet keys.
 
 ### Hash Update Ritual
 
@@ -384,7 +392,7 @@ When Go dependencies or Nix inputs change, update `vendorHash` in `flake.nix`:
 4. Replace `fakeHash` with the real hash
 5. Run `task check:nix` to verify
 
-`task hash:update:default` / `task hash:update:tui` print the hash nix reports and the line to paste, without editing `flake.nix` — both packages share one dependency set today, so a blind rewrite would hit the wrong package the day they diverge.
+`task hash:update:default` prints the hash nix reports and the line to paste, without editing `flake.nix`. All four packages share one `vendorHash` because they share one Go module.
 
 ## Release Artifacts
 
