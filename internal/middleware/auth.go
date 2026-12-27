@@ -26,7 +26,7 @@ func NewAuthMiddleware(client *auth.Client) *AuthMiddleware {
 func (m *AuthMiddleware) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user := m.extractUser(r)
-		
+
 		// Always add user to context (may be nil for unauthenticated requests)
 		ctx := context.WithValue(r.Context(), auth.UserContextKey, user)
 		r = r.WithContext(ctx)

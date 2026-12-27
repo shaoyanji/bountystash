@@ -76,10 +76,10 @@ func (h *SearchHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 
 	if det.Representation != represent.RepresentationHTML {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"query":  query,
-			"limit":  limit,
-			"items":  rows,
-			"count":  len(rows),
+			"query": query,
+			"limit": limit,
+			"items": rows,
+			"count": len(rows),
 		})
 		return
 	}
@@ -91,10 +91,7 @@ func (h *SearchHandler) HandleSearch(w http.ResponseWriter, r *http.Request) {
 		Results:   rows,
 	}
 
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := searchTemplate.ExecuteTemplate(w, "layout", data); err != nil {
-		http.Error(w, "template render error", http.StatusInternalServerError)
-	}
+	renderHTML(w, searchTemplate, data)
 }
 
 type searchPageData struct {

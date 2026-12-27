@@ -31,6 +31,7 @@ Bountystash is:
 - deterministic in normalization and hash generation
 - readable from browser, curl/agents, and TUI
 - intentionally thin and legible
+- able to index defensive CVE intelligence from NVD, CISA KEV, and FIRST EPSS
 
 Bountystash is not:
 
@@ -82,23 +83,85 @@ Use the terminal client over HTTP for keyboard-first operation:
 - `POST /draft` — normalize + validate + persist + redirect
 - `GET /work/{id}` — persisted work detail
 - `GET /work/{id}/history` — curated per-work history timeline
+- `GET /examples` — index of seeded example packets
 - `GET /examples/{slug}` — seeded example pages
+- `GET /search?q=...` — full-text search across current work versions
 - `GET /review` — minimal reviewer queue
 - `GET /history` — system-wide recent activity ledger
 - `GET /healthz` — health probe
 - `GET /.well-known/bountystash-manifest` — discovery surface for curl/agents
+- `GET /vulnerabilities` — ranked defensive CVE terminal
+- `GET /vulnerabilities/{cve_id}` — source signals and an adjustable bounty valuation scenario
 
 ### JSON API routes
 
 - `GET /api/healthz`
 - `GET /api/examples`
 - `GET /api/examples/{slug}`
+- `GET /api/search?q=...`
 - `GET /api/review`
 - `GET /api/work`
 - `GET /api/work/{id}`
 - `GET /api/work/{id}/history`
 - `GET /api/events/recent`
 - `POST /api/draft`
+- `GET /api/vulnerabilities`
+- `GET /api/vulnerabilities/{cve_id}`
+- `GET /api/vulnerabilities/{cve_id}/valuation`
+
+## CVE intelligence sync
+
+Apply the migrations in numeric order through `0007_vulnerability_risk_projection.sql`, then ingest recently modified NVD records enriched with CISA KEV and FIRST EPSS data:
+
+```bash
+DATABASE_URL=postgres://... go run ./cmd/cve-sync --since 168h --limit 200
+```
+
+All three feeds are public. `NVD_API_KEY` is optional and only raises NVD rate limits. The current vulnerability row is a query projection, while deduplicated source payloads remain append-only in `vulnerability_observations`.
+
+The terminal priority score weights evidence-adjusted threat at 55%, CVSS impact at 30%, and evidence quality at 15%. Ranking uses the square root of EPSS so low absolute probabilities remain distinguishable, with an 80% threat floor for KEV and a 90% floor for ransomware-linked records. Bounded chain-candidate and ransomware boosts can raise the rank. The terminal exposes freshness, minimum-priority, minimum-risk-edge, and chain-candidate filters while keeping the original CVSS and EPSS measures visible.
+
+The detail page calculates a negotiation range from exposed users, expected loss, researcher cost, confidence, fix efficacy, and a Kelly-style risk-budget cap. Direct exposure inputs take the place of static vendor or product blast tiers to avoid treating a product name as a proxy for deployed impact. These are editable scenario assumptions rather than claims supplied by the public feeds.
+
+### Console backend routes
+
+`cmd/console-api` is the service bountystash.com calls. It is a separate binary
+from `cmd/web`, so a console deploy can never restart intake, and it shares only
+the database.
+
+- `GET /healthz` — plain-text liveness; touches nothing
+- `GET /api/status` — version, uptime, database state, work-item and message counts
+- `GET /api/work?limit=...` — public work only, newest first, cached for 60 s
+- `POST /api/contact` — the console's contact form: validate, **store**, then mail
+- `GET /admin/messages` — stored enquiries, operator only; not on the public edge (see below)
+
+The contact route stores the message before it attempts delivery, so a mail
+outage is a column (`delivery = 'failed'`) rather than a lost enquiry. Without
+`RESEND_API_KEY` nothing is mailed and every message is kept with
+`delivery = 'stored'`.
+
+Environment: `DATABASE_URL`, `PORT` (default 8081), `ALLOWED_ORIGINS`
+(comma-separated; defaults to bountystash.com and the Pages preview),
+`RESEND_API_KEY`, `CONTACT_FROM`, `CONTACT_TO`. CORS is an allowlist: an origin
+that is not listed gets no `Access-Control-Allow-Origin` at all.
+
+`CONSOLE_TRUST_FORWARDED_FOR=1` makes the stored `remote_addr` the first valid
+`X-Forwarded-For` entry. The Pages worker sets that header from `CF-Connecting-IP`;
+turn this on only when the API is reachable solely through the worker or tunnel.
+
+`CONSOLE_ADMIN_TOKEN` closes `/admin/messages`: HTTP Basic, any username, the
+token as the password, compared in constant time. Unset, the route answers 404
+rather than 401, so a deploy that never set one does not advertise a page it
+would then have to defend. The page is read-only — it lists stored enquiries
+newest first and writes nothing; the body is escaped by `html/template` because
+it is whatever a stranger typed.
+
+The service is public at `https://api.bountystash.com` through a Cloudflare
+Tunnel from clanker: outbound only, so it needs no inbound port on a box with no
+public address, with `api` as a proxied CNAME to the tunnel. The tunnel's
+ingress answers 404 for `/admin` before the request reaches the backend, so the
+operator page stays off the public edge — read it on the box, or through an ssh
+forward to 8081.
 
 ## Representation rules
 
@@ -137,12 +200,12 @@ Examples are currently exposed through seeded example routes such as:
 - `/examples/webhook-rfq`
 - `/examples/pipeline-rfp`
 
-There is not yet a standalone `/examples` index route. For now, the product uses seeded example entry points directly and keeps the diff surface narrow.
+`/examples` lists the seeded packets, and each card links through to its `/examples/{slug}` page. `curl -H 'User-Agent: curl/8' /examples` returns the same list as readable markdown.
 
 ## Run web
 
 1. Set `DATABASE_URL` to a reachable Postgres database.
-2. Apply `db/migrations/0001_init.sql`.
+2. Apply the SQL files in `db/migrations/` in numeric order through `0007_vulnerability_risk_projection.sql`.
 3. Start the server:
 
 ```bash
@@ -300,8 +363,8 @@ nix develop --command bash -c 'unset GOROOT; GOTOOLCHAIN=local go test ./...'
 nix develop --command bash -c 'unset GOROOT; GOTOOLCHAIN=local go build ./...'
 
 # Nix checks
-nix build .#default
-nix build .#tui
+nix build .#web .#console-api .#cve-sync .#bountystash-tui   # `.#tui` and `.#default` are aliases
+nix eval --raw .#packages.aarch64-linux.web.drvPath          # delphi: evaluate without building
 nix flake check
 
 # Build with version
@@ -310,6 +373,14 @@ DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 COMMIT=$(git rev-parse --short HEAD)
 nix develop --command bash -c 'unset GOROOT; GOTOOLCHAIN=local go build -ldflags "-X github.com/shaoyanji/bountystash/internal/version.Version=$VERSION -X github.com/shaoyanji/bountystash/internal/version.Commit=$COMMIT -X github.com/shaoyanji/bountystash/internal/version.Date=$DATE" -o ./bin/web ./cmd/web'
 ```
+
+### Packages and targets
+
+`flake.nix` exposes the same four static (`CGO_ENABLED=0`) packages for `x86_64-linux` and `aarch64-linux`: `web` (also `default`), `console-api`, `cve-sync` and `bountystash-tui` (also `tui`), plus `all` joining them. `task build:arm64` cross-compiles the four binaries for linux/arm64 without Nix.
+
+### Migrations
+
+Apply in numeric order on a fresh database: `0001_init`, `0002_backend_events`, `0003_search`, `0004_console`, `0005_vulnerability_intelligence`, `0006_repair_work_search_vector`, `0007_vulnerability_risk_projection`. `0006` rebuilds `search_vector` so databases that applied an earlier `0003` converge, and indexes both lowercase and legacy PascalCase packet keys.
 
 ### Hash Update Ritual
 
@@ -321,7 +392,7 @@ When Go dependencies or Nix inputs change, update `vendorHash` in `flake.nix`:
 4. Replace `fakeHash` with the real hash
 5. Run `task check:nix` to verify
 
-Or use: `task hash:update:default` / `task hash:update:tui`
+`task hash:update:default` prints the hash nix reports and the line to paste, without editing `flake.nix`. All four packages share one `vendorHash` because they share one Go module.
 
 ## Release Artifacts
 
