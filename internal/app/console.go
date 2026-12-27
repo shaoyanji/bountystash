@@ -28,6 +28,9 @@ type ConsoleConfig struct {
 	ContactFrom    string
 	ContactTo      string
 	AdminToken     string
+	// TrustForwardedFor is set by CONSOLE_TRUST_FORWARDED_FOR=1 when the API
+	// is only reachable through the Pages worker or tunnel.
+	TrustForwardedFor bool
 }
 
 func LoadConsoleConfig() ConsoleConfig {
@@ -59,6 +62,8 @@ func LoadConsoleConfig() ConsoleConfig {
 		ContactFrom:    from,
 		ContactTo:      to,
 		AdminToken:     strings.TrimSpace(os.Getenv("CONSOLE_ADMIN_TOKEN")),
+
+		TrustForwardedFor: envTrue(os.Getenv("CONSOLE_TRUST_FORWARDED_FOR")),
 	}
 }
 
@@ -74,6 +79,7 @@ func NewConsoleRouter(cfg ConsoleConfig) (http.Handler, error) {
 	// The console only reads; an empty webhook URL makes the dispatcher a no-op.
 	svc := service.NewService(db, events.NewDispatcher("", 16, 1))
 	handler := handlers.NewConsoleHandler(svc, console.NewMailer(cfg.ResendAPIKey, cfg.ContactFrom, cfg.ContactTo))
+	handler.TrustForwardedFor = cfg.TrustForwardedFor
 
 	if cfg.AdminToken != "" && len(cfg.AdminToken) < minAdminTokenLength {
 		log.Printf("console api: CONSOLE_ADMIN_TOKEN is %d characters; use at least %d", len(cfg.AdminToken), minAdminTokenLength)
@@ -192,4 +198,12 @@ func splitList(value string) []string {
 		}
 	}
 	return out
+}
+
+func envTrue(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }

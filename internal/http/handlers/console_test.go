@@ -343,3 +343,35 @@ func TestConsoleContactUnconfiguredMailerStillStores(t *testing.T) {
 		t.Errorf("sent without a key")
 	}
 }
+
+func TestConsoleClientIPForwardedForIsOptIn(t *testing.T) {
+	cases := []struct {
+		name   string
+		trust  bool
+		header string
+		wantIP string
+	}{
+		{"ignored by default", false, "203.0.113.9", "192.0.2.1"},
+		{"trusted first entry", true, "203.0.113.9, 10.0.0.1", "203.0.113.9"},
+		{"trusted ipv6", true, "2001:db8::1", "2001:db8::1"},
+		{"invalid falls back", true, "not-an-ip", "192.0.2.1"},
+		{"empty falls back", true, "", "192.0.2.1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &stubConsoleStore{}
+			handler := NewConsoleHandler(store, nil)
+			handler.TrustForwardedFor = tc.trust
+			req := contactForm(validContact())
+			if tc.header != "" {
+				req.Header.Set("X-Forwarded-For", tc.header)
+			}
+
+			handler.HandleContact(httptest.NewRecorder(), req)
+
+			if len(store.recorded) != 1 || store.recorded[0].RemoteAddr != tc.wantIP {
+				t.Fatalf("recorded = %+v, want remote addr %s", store.recorded, tc.wantIP)
+			}
+		})
+	}
+}

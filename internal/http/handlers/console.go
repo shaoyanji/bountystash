@@ -54,6 +54,12 @@ type ConsoleHandler struct {
 	store   ConsoleStore
 	mailer  ContactMailer
 	started time.Time
+
+	// TrustForwardedFor makes the stored client address come from the first
+	// valid X-Forwarded-For entry. Enable it only when every request arrives
+	// through a proxy that sets the header (the Pages worker behind a tunnel);
+	// otherwise a visitor could write any address into the table.
+	TrustForwardedFor bool
 }
 
 func NewConsoleHandler(store ConsoleStore, mailer ContactMailer) *ConsoleHandler {
@@ -164,7 +170,7 @@ func (h *ConsoleHandler) HandleContact(w http.ResponseWriter, r *http.Request) {
 		Email:      email,
 		Body:       body,
 		Lang:       lang,
-		RemoteAddr: remoteIP(r),
+		RemoteAddr: h.clientIP(r),
 		UserAgent:  r.UserAgent(),
 	})
 	if err != nil {
@@ -220,6 +226,18 @@ func writeContactPage(w http.ResponseWriter, status int, text string) {
 // oneLine collapses the newlines a pasted header could inject into a subject.
 func oneLine(value string) string {
 	return strings.TrimSpace(strings.Join(strings.Fields(value), " "))
+}
+
+// clientIP is the visitor's address: the forwarded one when it is trusted and
+// valid, otherwise the connection's.
+func (h *ConsoleHandler) clientIP(r *http.Request) string {
+	if h.TrustForwardedFor {
+		first := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0])
+		if ip := net.ParseIP(first); ip != nil {
+			return ip.String()
+		}
+	}
+	return remoteIP(r)
 }
 
 // remoteIP is the address without the ephemeral port, so a row is groupable.

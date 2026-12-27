@@ -145,6 +145,10 @@ Environment: `DATABASE_URL`, `PORT` (default 8081), `ALLOWED_ORIGINS`
 `RESEND_API_KEY`, `CONTACT_FROM`, `CONTACT_TO`. CORS is an allowlist: an origin
 that is not listed gets no `Access-Control-Allow-Origin` at all.
 
+`CONSOLE_TRUST_FORWARDED_FOR=1` makes the stored `remote_addr` the first valid
+`X-Forwarded-For` entry. The Pages worker sets that header from `CF-Connecting-IP`;
+turn this on only when the API is reachable solely through the worker or tunnel.
+
 `CONSOLE_ADMIN_TOKEN` closes `/admin/messages`: HTTP Basic, any username, the
 token as the password, compared in constant time. Unset, the route answers 404
 rather than 401, so a deploy that never set one does not advertise a page it
