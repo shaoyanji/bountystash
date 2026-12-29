@@ -158,10 +158,11 @@ Verified against a real server (Neon, PostgreSQL 18.7, direct non-pooled endpoin
 
 Defects found by these runs and fixed: the metering migration lacked a TRUNCATE trigger on `decision_usage_events` (TRUNCATE bypasses row triggers and RLS); a payload containing `\u0000` made `::jsonb` fail with SQLSTATE `22P05`, which surfaced as an internal error instead of `ErrInvalid`.
 
+Second run (2026-12-29): a Neon branch of the live `bountystash` project (PostgreSQL 16.16, direct endpoint, `eu-central-1`). The branch held migrations `0001` to `0007` and no `decision_*` tables; `0008` and `0009` applied cleanly in order. `TestPGStoreLive*` (4 tests) and `TestPGMeterLive*` (4 tests, with `owner` and `restricted-role` subtests) passed with `-race`. The HTTP binary then ran with `-pg-dsn` as a role created with `NOBYPASSRLS`, no ownership and table privileges only (including TRUNCATE), with `ALTER ROLE ... SET search_path = public`: context create, Kelly evaluation, `/usage`, `/contexts` and `/ledger` worked, and ledger, contexts and usage totals survived a restart. This closes the PostgreSQL 16 item below for the direct endpoint.
+
 Not verified:
 
 - Neon's pooled endpoint (PgBouncer transaction mode). The stores use only transaction-scoped state, so they should work there, but nothing was run against it. Use the direct endpoint.
-- PostgreSQL 16, the version `.github/workflows/pg16-gate.yml` targets. The live runs were on 18.7.
 - Neon silently drops a `search_path` startup parameter (DSN `?search_path=` has no effect), so the application must run in the schema that holds the tables: either use `public`, or give the role `ALTER ROLE ... SET search_path`. The smoke run used the second method.
 - Behaviour under real load, long-running transactions, failover and Neon scale-to-zero cold starts.
 - Roles other than the two described above (for example a Supabase `authenticated` role with its own grants).
