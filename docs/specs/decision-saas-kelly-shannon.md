@@ -37,6 +37,7 @@ The ledger store is chosen at startup: in-memory, JSON-lines file (`-data`), or 
 | `internal/decision/bandwidth` | `B`, `SNR`, `C`, water-filling, coordination-overhead guard. |
 | `internal/decision/workflow` | `Context`, hash-chained `Event`, `Store` (memory, JSON-lines file, PostgreSQL `PGStore`), `Ledger`. |
 | `internal/decision/pgfake` | Test-only in-process `database/sql` driver used to test the PostgreSQL stores without a server. |
+| `internal/decision/pglive` | Test-only helper that creates and drops a migrated scratch schema (and restricted roles) on a real server for the live tests. |
 | `internal/mcp/decision` | Engine (the six tools), JSON-RPC server, stdio, HTTP, REST, bearer auth, `Limiter` (token bucket and daily quota), `MeterStore` (memory, file, PostgreSQL). |
 | `internal/mcp/decision` (`NewPlane`) | One constructor that builds stores, engine, limiter and handler from a `PlaneConfig`; used by both the standalone binary and the main server, so they share configuration. |
 | `cmd/bountystash-decision-mcp` | Standalone binary (`parseConfig`, `buildPlane`, `run`). |
@@ -141,7 +142,29 @@ Behaviour is identical to the previous private function for finite inputs (teste
 - `decision_usage_events(id, tenant_id, tier, operation, tool_name, vertical, status_code, cost_units, latency_ms, recorded_at)` with indexes on `(tenant_id, recorded_at DESC)` and `(tenant_id, operation, tool_name)`. UPDATE and DELETE are blocked by trigger, so retention needs a deliberate maintenance step.
 - Forced row-level security on both tables, keyed on `app.tenant_id`.
 
-**Verification status.** The Go tests exercise both stores through `pgfake`, which emulates RLS, the chain trigger, unique and foreign keys, and rollback. That checks the Go code's statements and ordering, not the SQL text. No PostgreSQL server was available when this was written, so migrations `0008` and `0009` and the real statements have not been run. `TestPGStoreLive` runs the full contract against a real server when `BOUNTYSTASH_TEST_PG_DSN` is set (it creates and drops a scratch schema and applies every file in `db/migrations`). Run it before relying on the PostgreSQL path.
+**Verification status.** The default `go test` run exercises both stores through `pgfake`, which checks the Go code's statements and ordering, not the SQL text. The live tests (`TestPGStoreLive*` in `internal/decision/workflow`, `TestPGMeterLive*` in `internal/mcp/decision`) run only when `BOUNTYSTASH_TEST_PG_DSN` is set. Each test creates a scratch schema, applies every file in `db/migrations`, and drops the schema afterwards (helper: `internal/decision/pglive`).
+
+Verified against a real server (Neon, PostgreSQL 18.7, direct non-pooled endpoint, `neondb_owner`):
+
+- Migrations `0001` to `0009` apply cleanly, including the `payload_raw::jsonb = payload` CHECK, `hashtextextended`, the chain, immutability and truncate triggers, forced RLS and the foreign keys to `work_items` and `vulnerabilities`.
+- Both stores pass their full contracts as the owner role and as a freshly created role that owns nothing and has only table privileges (including TRUNCATE).
+- Driver behaviour with pgx: `$n::jsonb` with string parameters, `numeric` passed as a string (`bankroll_usd` reads back as `1234567.8912`), `CHAR(64)` hashes, UUID parameters, nanosecond non-UTC timestamps normalised to microsecond UTC and re-hashed identically after a round trip, and payloads that JSONB would reorder or rewrite (duplicate keys, `1.0`, `1e2`, 20-digit integers) verifying from `payload_raw`.
+- Foreign keys: a missing work item or CVE returns `ErrInvalid` and rolls back the whole append, leaving the ledger unchanged.
+- Row-level security: in the Neon default role `neondb_owner`, `BYPASSRLS` is set, so tests as that role prove nothing about RLS. As the restricted role, a session with another tenant's `app.tenant_id`, or none, reads zero rows from all four tenant tables and gets SQLSTATE `42501` on cross-tenant inserts. A cross-tenant UPDATE changes zero rows.
+- Append-only: UPDATE, DELETE and `TRUNCATE ... CASCADE` on `decision_events` and UPDATE, DELETE and TRUNCATE on `decision_usage_events` are rejected by trigger for a role that holds those privileges. A plain `TRUNCATE decision_events` is refused earlier by PostgreSQL because the projections reference it.
+- Chain trigger: a gapped `tenant_seq` and a wrong `prev_hash` are rejected; `payload` and `payload_raw` disagreeing is a check violation.
+- Concurrency: 6 tenants with 4 writers each (10 appends per writer, 240 appends), spread over three pools (two sessions as owner, one as the restricted role) produced no errors, no deadlocks, contiguous `tenant_seq` and verifiable unforked chains. The metering store took 720 concurrent `Record` and `SetQuota` calls (3 tenants, 6 writers each) across three pools with exact totals.
+- The `bountystash-decision-mcp` binary, run over HTTP with `-pg-dsn` as the restricted role against a dedicated schema: context create, Kelly evaluation, `/usage`, `/contexts` and `/ledger` all worked, and the data, hash chain and usage totals were still there after a restart.
+
+Defects found by these runs and fixed: the metering migration lacked a TRUNCATE trigger on `decision_usage_events` (TRUNCATE bypasses row triggers and RLS); a payload containing `\u0000` made `::jsonb` fail with SQLSTATE `22P05`, which surfaced as an internal error instead of `ErrInvalid`.
+
+Not verified:
+
+- Neon's pooled endpoint (PgBouncer transaction mode). The stores use only transaction-scoped state, so they should work there, but nothing was run against it. Use the direct endpoint.
+- PostgreSQL 16, the version `.github/workflows/pg16-gate.yml` targets. The live runs were on 18.7.
+- Neon silently drops a `search_path` startup parameter (DSN `?search_path=` has no effect), so the application must run in the schema that holds the tables: either use `public`, or give the role `ALTER ROLE ... SET search_path`. The smoke run used the second method.
+- Behaviour under real load, long-running transactions, failover and Neon scale-to-zero cold starts.
+- Roles other than the two described above (for example a Supabase `authenticated` role with its own grants).
 
 ## 5. MCP surface
 
@@ -350,6 +373,7 @@ Tests (all in `go test -race -count=1 ./...`):
 - Model: posterior, PAVA monotonicity and Brier/ECE improvement, temperature fallback, OOD and small-n inflation, empirical table validity, 100-run byte-identical policy and input-order invariance.
 - Bandwidth: formula, monotonicity, water-filling oracle, local/delegate/infeasible modes, noisy fan-out rejected, fan-out capped by cross-talk, budget monotonicity, 100-run determinism with shuffled candidates.
 - MCP: protocol errors, batches, cross-tenant reads and writes, `tenant_id` argument spoofing, 1e999 and negative odds, zero-bankroll, escalation blocks spend, optimistic versioning, 100-run determinism of the full ledger hash, stdio, HTTP auth/origin/size, REST isolation.
+- PostgreSQL stores, live (skipped unless `BOUNTYSTASH_TEST_PG_DSN` is set): contracts as owner and as a restricted role, foreign keys and rollback, round trips, RLS isolation, append-only and chain triggers, concurrent tenants across pools, `PGMeter` quotas and usage.
 - PostgreSQL store (through `pgfake`): contract parity with the memory and file stores, every statement tenant-scoped, RLS emulation, rollback on SQL error and foreign-key failure, bad-input rejection, 12 concurrent writers across two tenants producing single unforked chains.
 - Limiter: bucket burst and refill math with an injected clock, Retry-After rounding, batch charging, daily quota and UTC rollover, quota denial not burning tokens, tenant isolation, bounded memory, restart seeding, plan precedence, exact concurrency (20 goroutines admit exactly `burst` calls).
 - Metering and HTTP: 429 headers and JSON-RPC error shape, quota 429 over MCP and REST, per-operation totals and daily remaining on `/usage`, tenant-scoped usage, 429 not stored, file persistence and quota surviving a restart, metering failure not failing a request, backwards compatibility with no limiter or meter.

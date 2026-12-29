@@ -39,6 +39,9 @@ $$;
 
 CREATE TRIGGER decision_usage_events_no_change BEFORE UPDATE OR DELETE ON decision_usage_events
     FOR EACH ROW EXECUTE FUNCTION decision_usage_events_immutable();
+-- TRUNCATE bypasses row triggers and row-level security, so it needs its own.
+CREATE TRIGGER decision_usage_events_no_truncate BEFORE TRUNCATE ON decision_usage_events
+    FOR EACH STATEMENT EXECUTE FUNCTION decision_usage_events_immutable();
 
 ALTER TABLE decision_tenant_quotas ENABLE ROW LEVEL SECURITY;
 ALTER TABLE decision_usage_events  ENABLE ROW LEVEL SECURITY;

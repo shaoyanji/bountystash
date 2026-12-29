@@ -1,6 +1,6 @@
 -- Decision plane: multi-tenant, append-only, hash-chained audit ledger plus
 -- read projections. Mirrors internal/decision/workflow (Event, Context) and
--- internal/decision/model (Version). Not applied by the Go test suite.
+-- internal/decision/model (Version). Applied to a real server by the live tests (BOUNTYSTASH_TEST_PG_DSN).
 
 BEGIN;
 

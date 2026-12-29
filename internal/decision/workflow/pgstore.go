@@ -102,7 +102,7 @@ func wrapSQL(op string, err error) error {
 	switch sqlState(err) {
 	case "23503": // foreign_key_violation: linked work item or CVE does not exist
 		return fmt.Errorf("%w: referenced work item or CVE not found (%s)", ErrInvalid, op)
-	case "23514", "22P02": // check_violation, invalid_text_representation
+	case "23514", "22P02", "22P05": // check_violation, invalid_text_representation, untranslatable_character (jsonb rejects \u0000)
 		return fmt.Errorf("%w: %s rejected by database constraint", ErrInvalid, op)
 	}
 	return fmt.Errorf("decision store %s: %w", op, err)

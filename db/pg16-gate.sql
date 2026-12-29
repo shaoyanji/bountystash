@@ -66,6 +66,9 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='decision_usage_events_no_change' AND tgenabled IN ('O','R','A')) THEN
     RAISE EXCEPTION 'FAIL: decision_usage_events_no_change missing/disabled';
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='decision_usage_events_no_truncate' AND tgenabled IN ('O','R','A')) THEN
+    RAISE EXCEPTION 'FAIL: decision_usage_events_no_truncate missing/disabled';
+  END IF;
 
   RAISE NOTICE 'PASS catalog assertions';
 END $$;

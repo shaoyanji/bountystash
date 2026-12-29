@@ -1,12 +1,10 @@
 package workflow
 
 import (
-	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -17,6 +15,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/shaoyanji/bountystash/internal/decision/pgfake"
+	"github.com/shaoyanji/bountystash/internal/decision/pglive"
 )
 
 // fakeLedgerDB emulates the parts of migration 0008 the store depends on:
@@ -389,6 +388,9 @@ func TestSQLStateMapping(t *testing.T) {
 	if !errors.Is(wrapSQL("op", &pgfake.StateError{Code: "23514"}), ErrInvalid) {
 		t.Fatal("check violation not mapped")
 	}
+	if !errors.Is(wrapSQL("op", &pgfake.StateError{Code: "22P05"}), ErrInvalid) {
+		t.Fatal("jsonb-untranslatable payload not mapped")
+	}
 	if errors.Is(wrapSQL("op", errors.New("net")), ErrInvalid) {
 		t.Fatal("generic error mapped to invalid")
 	}
@@ -396,44 +398,13 @@ func TestSQLStateMapping(t *testing.T) {
 
 // TestPGStoreLive runs the contract against a real PostgreSQL server when
 // BOUNTYSTASH_TEST_PG_DSN is set. It creates a scratch schema, applies every
-// file in db/migrations, and drops the schema afterwards.
+// file in db/migrations, and drops the schema afterwards. More live tests
+// (foreign keys, row-level security as a non-owner, concurrency) are in
+// pgstore_live_test.go.
 func TestPGStoreLive(t *testing.T) {
-	dsn := os.Getenv("BOUNTYSTASH_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("BOUNTYSTASH_TEST_PG_DSN not set")
+	env := pglive.Open(t)
+	if _, err := env.Owner.Exec(`INSERT INTO vulnerabilities (cve_id, description) VALUES ('CVE-2024-12345', 'fixture')`); err != nil {
+		t.Fatalf("vulnerability fixture: %v", err)
 	}
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer admin.Close()
-	schema := fmt.Sprintf("bs_decision_test_%d", time.Now().UnixNano())
-	if _, err := admin.Exec("CREATE SCHEMA " + schema); err != nil {
-		t.Fatal(err)
-	}
-	defer admin.Exec("DROP SCHEMA " + schema + " CASCADE")
-	sep := "?"
-	if strings.Contains(dsn, "?") {
-		sep = "&"
-	}
-	db, err := sql.Open("pgx", dsn+sep+"search_path="+schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	files, _ := filepath.Glob("../../../db/migrations/00*.sql")
-	sort.Strings(files)
-	for _, f := range files {
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(string(b)); err != nil {
-			t.Fatalf("migration %s: %v", f, err)
-		}
-	}
-	if _, err := db.Exec(`INSERT INTO vulnerabilities (cve_id, description) VALUES ('CVE-2024-12345', 'fixture')`); err != nil {
-		t.Logf("fixture vulnerability insert: %v", err)
-	}
-	contract(t, NewPGStore(db))
+	contract(t, NewPGStore(env.Owner))
 }
